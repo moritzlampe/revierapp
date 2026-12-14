@@ -17,9 +17,11 @@ import {
 
 /**
  * Erinnerung „Ortung noch aus" (CN-416, Migration 144) und seit CN-427
- * „Jagdzeit vorbei — Ortung noch an" (Migration 145). Baupläne:
+ * „Jagdzeit vorbei — Ortung noch an" (Migration 145), seit CN-460 „Jagd ist
+ * jetzt live" / „Jagd läuft" (Migration 175). Baupläne:
  * `quickhunt-native/docs/konzepte/QuickHunt_Bauplan_Ortung_Erinnerung_V1.md`,
- * E4 und E9; `…/QuickHunt_Bauplan_Ortung_Tagesende_V1.md`, E5. Beide Arten
+ * E4 und E9; `…/QuickHunt_Bauplan_Ortung_Tagesende_V1.md`, E5;
+ * `…/QuickHunt_Bauplan_Jagd_Auto_Start_V1.md`, E4, E5 und E8. Die Arten
  * laufen als eigener `lauf(art)` gleichzeitig, mit derselben Auswertung.
  *
  * **Wer ruft:** ein Coolify-Zeitplan alle 5 min im PWA-Container, per
@@ -29,12 +31,11 @@ import {
  * Route ist über quickhunt.de aus dem Internet erreichbar und allein durch
  * den Geheimwert geschützt.
  *
- * **Ablauf je Art:** die RPC der Art (`ortung_erinnerungen_beanspruchen()`
- * bzw. `ortung_tagesende_beanspruchen()`) setzt je fälligem Zeitpunkt die
+ * **Ablauf je Art:** die RPC der Art (`ARTEN`) setzt je fälligem Zeitpunkt die
  * Marke und liefert die Empfänger → alle Expo-Token dieser Nutzer → Versand →
  * Auswertung je Anspruch (`src/lib/push/ortung-erinnerung.ts`) → gescheiterte
  * Ansprüche per Compare-and-Swap auf der Spalte der Art zurückgeben → tote
- * Token aufräumen; der nächste Takt im 30-min-Fenster versucht es erneut.
+ * Token aufräumen; der nächste Takt im Fenster der RPC versucht es erneut.
  *
  * **Bewusst NICHT aus `send/route.ts` umgebaut:** die live Push-Route bleibt
  * unberührt. Übernommen sind Token-Filter, `chunkPushNotifications`, das
@@ -139,18 +140,19 @@ export async function POST(request: Request) {
   const supabase = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
     auth: { persistSession: false, autoRefreshToken: false },
   })
-  // ⛔ **Zwei unabhängige Läufe, gleichzeitig** (Bauplan CN-427 E5): eine
+  // ⛔ **Unabhängige Läufe, gleichzeitig** (Bauplan CN-427 E5): eine
   // hängende RPC der einen Art frisst nicht die Frist der anderen, und der
-  // frühe Ausstieg bei 0 Ansprüchen betrifft nur die eigene Art. Beide
+  // frühe Ausstieg bei 0 Ansprüchen betrifft nur die eigene Art. Alle
   // rechnen gegen dieselben Fristen ab `start`.
-  const [nochAus, nochAn] = await Promise.all([
+  const [nochAus, nochAn, jagdstart] = await Promise.all([
     lauf('noch_aus', supabase, start),
     lauf('noch_an', supabase, start),
+    lauf('start', supabase, start),
   ])
-  // Scheitert ein Lauf, meldet die Route 500 — der andere hat trotzdem
+  // Scheitert ein Lauf, meldet die Route 500 — die anderen haben trotzdem
   // zugestellt; welcher, steht je Art im JSON (Lesetabelle in AGENTS.md).
-  const status = Math.max(nochAus.status, nochAn.status)
-  return NextResponse.json({ noch_aus: nochAus.antwort, noch_an: nochAn.antwort }, { status })
+  const status = Math.max(nochAus.status, nochAn.status, jagdstart.status)
+  return NextResponse.json({ noch_aus: nochAus.antwort, noch_an: nochAn.antwort, start: jagdstart.antwort }, { status })
 }
 
 /** Ein Lauf je Art: beanspruchen → Token → senden → zurückgeben → aufräumen. */

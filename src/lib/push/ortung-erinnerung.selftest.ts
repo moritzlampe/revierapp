@@ -1,6 +1,6 @@
 /**
  * Selbsttest für die Auswertung der Erinnerungen zur Ortung (CN-416, seit
- * CN-427 beide Arten: „Ortung noch aus" und „Jagdzeit vorbei").
+ * CN-427 auch „Jagdzeit vorbei", seit CN-460 der Jagdstart).
  *
  * **Was dieser Test festhält:** welche beanspruchten Fenster zurückgegeben
  * werden. Jede Regel aus dem Kopf von `ortung-erinnerung.ts` ist ein eigener
@@ -58,6 +58,38 @@ assert.equal('expiration' in ziele[0].nachricht, false, 'ttl statt expiration (C
   assert.equal(baueNachrichten([E], anmeldungen, istToken, Date.parse('2026-11-10T21:00:00Z'))[0].nachricht.ttl, 1)
   // morgens bleibt der Payload wie vor CN-427 — ohne `art`
   assert.equal('art' in ziele[0].nachricht.data, false)
+}
+
+// --- Jagdstart (CN-460, Bauplan E4/E5/E8): zwei Texte, Typ bleibt `ortung`, `ttl` bis `gueltig_bis` ---
+{
+  const zeile = {
+    user_id: 'u-b', hunt_id: 'h-3', jagdname: 'Antonstal',
+    startzeit: '2026-12-19T06:00:00.123+00:00', gueltig_bis: '2026-12-19T07:05:00.5+00:00',
+  }
+  const jetzt = Date.parse('2026-12-19T06:05:00Z')
+  const push = (empfaenger: string) =>
+    baueNachrichten([alsAnspruch('start', { ...zeile, empfaenger })], anmeldungen, istToken, jetzt)[0].nachricht
+  assert.equal(push('leitung').title, 'Jagd ist jetzt live')
+  assert.equal(push('leitung').body, '‚Antonstal‘ ist wie geplant gestartet.')
+  assert.equal(push('teilnehmer').title, 'Jagd läuft')
+  assert.equal(push('teilnehmer').body, '‚Antonstal‘ hat begonnen. Von dir kam noch kein Standort — tippe zum Öffnen.')
+  assert.deepEqual(push('teilnehmer').data, { type: 'ortung', huntId: 'h-3', art: 'start' })
+  assert.equal(push('leitung').ttl, 3601)
+  // Ab `gueltig_bis` keine Nachricht mehr, und der Anspruch geht nicht zurück (Codex B1)
+  const ende = Date.parse(zeile.gueltig_bis)
+  const um = (zeit: number) => baueNachrichten([alsAnspruch('start', { ...zeile, empfaenger: 'leitung' })], anmeldungen, istToken, zeit)
+  assert.equal(um(ende - 1)[0].nachricht.ttl, 1)
+  assert.equal(um(ende).length, 0)
+  assert.deepEqual(werteAus([], [], 1).zuruecksetzen, [])
+  // Zurückgegeben wird gegen die Startzeit, nicht gegen `gueltig_bis`
+  assert.equal(alsAnspruch('start', { ...zeile, empfaenger: 'leitung' }).zeitpunkt, zeile.startzeit)
+  assert.equal(casWerte(zeile.startzeit).alt, '2026-12-19T06:00:00.123Z')
+  assert.equal(ARTEN.start.spalte, 'jagdstart_erinnert_fuer')
+  // Ein gedrifteter Empfänger darf die Texte nicht still vertauschen
+  assert.throws(() => push('true'), /jagdstart_beanspruchen: Empfänger unbekannt: true/)
+  assert.throws(() => alsAnspruch('start', zeile), /Empfänger unbekannt: undefined/)
+  assert.throws(() => alsAnspruch('start', { ...zeile, empfaenger: 'leitung', gueltig_bis: null }), /Feld gueltig_bis fehlt/)
+  assert.throws(() => alsAnspruch('start', { ...zeile, empfaenger: 'leitung', gueltig_bis: 'infinity' }), /gueltig_bis nicht lesbar/)
 }
 
 // --- RPC-Zeilen je Art: der Zeitpunkt kommt aus dem Feld der Art ---

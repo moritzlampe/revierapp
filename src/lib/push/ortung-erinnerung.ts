@@ -3,8 +3,11 @@
  * Anspruch auswerten. Morgens „Ortung noch aus" (CN-416, Migration 144, Bauplan
  * `quickhunt-native/docs/konzepte/QuickHunt_Bauplan_Ortung_Erinnerung_V1.md`,
  * E4, E5, E9), seit CN-427 abends „Jagdzeit vorbei — Ortung noch an"
- * (Migration 145, Bauplan `…/QuickHunt_Bauplan_Ortung_Tagesende_V1.md`, E5).
- * Die Auswertung ist für beide Arten dieselbe; Text, Daten, `ttl` und die
+ * (Migration 145, Bauplan `…/QuickHunt_Bauplan_Ortung_Tagesende_V1.md`, E5),
+ * seit CN-460 zum Jagdstart „Jagd ist jetzt live" an die Leitung und „Jagd
+ * läuft" an Teilnehmer ohne Standort (Migration 175, Bauplan
+ * `…/QuickHunt_Bauplan_Jagd_Auto_Start_V1.md`, E4, E5, E8).
+ * Die Auswertung ist für alle Arten dieselbe; Text, Daten, `ttl` und die
  * Spalte des Compare-and-Swap hängen an der Art.
  *
  * **Warum das eine eigene Datei ist und nicht in der Route steht:** die
@@ -28,8 +31,8 @@
  * (`node --experimental-strip-types`).
  */
 
-/** Welche Erinnerung: morgens für Abgemeldete, abends für wer noch ortet. */
-export type Art = 'noch_aus' | 'noch_an'
+/** Welche Erinnerung: morgens für Abgemeldete, abends für wer noch ortet, zum Jagdstart. */
+export type Art = 'noch_aus' | 'noch_an' | 'start'
 
 /**
  * Je Art: die RPC, die beansprucht, das Feld ihrer Zeile mit dem Zeitpunkt
@@ -38,20 +41,25 @@ export type Art = 'noch_aus' | 'noch_an'
 export const ARTEN = {
   noch_aus: { rpc: 'ortung_erinnerungen_beanspruchen', feld: 'fensterbeginn', spalte: 'ortung_erinnert_fuer' },
   noch_an: { rpc: 'ortung_tagesende_beanspruchen', feld: 'tagesende', spalte: 'ortung_tagesende_erinnert_fuer' },
+  start: { rpc: 'jagdstart_beanspruchen', feld: 'startzeit', spalte: 'jagdstart_erinnert_fuer' },
 } as const
 
 /**
- * Eine Zeile aus `ortung_erinnerungen_beanspruchen()` (144) bzw.
- * `ortung_tagesende_beanspruchen()` (145), mit ihrer Art.
+ * Eine Zeile aus `ortung_erinnerungen_beanspruchen()` (144),
+ * `ortung_tagesende_beanspruchen()` (145) bzw. `jagdstart_beanspruchen()`
+ * (175), mit ihrer Art.
  */
-export type Anspruch = {
-  art: Art
+export type Anspruch = (
+  | { art: 'noch_aus' | 'noch_an' }
+  /** `gueltig_bis`: so lange zustellbar, rechnet die RPC (höchstens bis zum geplanten Ende). */
+  | { art: 'start'; empfaenger: 'leitung' | 'teilnehmer'; gueltig_bis: string }
+) & {
   user_id: string
   hunt_id: string
   jagdname: string
   /**
-   * Fensterbeginn `B` (`noch_aus`) bzw. Tagesende `E` (`noch_an`) — die
-   * beanspruchte Marke, timestamptz wie PostgREST ihn liefert (z. B.
+   * Fensterbeginn `B` (`noch_aus`), Tagesende `E` (`noch_an`) bzw. Startzeit
+   * (`start`) — die beanspruchte Marke, timestamptz wie PostgREST ihn liefert (z. B.
    * `2026-10-27T06:00:00+00:00`).
    */
   zeitpunkt: string
@@ -62,18 +70,28 @@ export type Anspruch = {
  * Feldnamen, wenn ein Feld fehlt oder der Zeitpunkt nicht lesbar ist
  * (Schlusslesung Route F1): sonst ginge morgens `ttl: null` an Expo, und
  * abends scheiterten Nachricht und Zurückgeben erst nach dem Beanspruchen.
- * Heute unerreichbar — beide RPCs liefern alle vier Felder nicht-null; die
- * Prüfung fängt einen umbenannten Feldnamen. Die Route meldet den Wurf als
+ * Heute unerreichbar — die RPCs liefern alle Felder nicht-null; die
+ * Prüfung fängt einen umbenannten Feldnamen und einen unbekannten Empfänger
+ * (er vertauschte sonst still die Texte, CN-460 E8). Die Route meldet den Wurf als
  * „Beanspruchen fehlgeschlagen" (500).
  */
 export function alsAnspruch(art: Art, zeile: Record<string, unknown>): Anspruch {
   const { rpc, feld } = ARTEN[art]
-  for (const f of ['user_id', 'hunt_id', 'jagdname', feld]) {
+  const zeiten = art === 'start' ? [feld, 'gueltig_bis'] : [feld]
+  for (const f of ['user_id', 'hunt_id', 'jagdname', ...zeiten]) {
     if (typeof zeile[f] !== 'string') throw new Error(`${rpc}: Feld ${f} fehlt oder ist kein Text`)
   }
-  if (Number.isNaN(Date.parse(zeile[feld] as string))) throw new Error(`${rpc}: ${feld} nicht lesbar: ${zeile[feld]}`)
+  for (const f of zeiten) {
+    if (Number.isNaN(Date.parse(zeile[f] as string))) throw new Error(`${rpc}: ${f} nicht lesbar: ${zeile[f]}`)
+  }
+  const { empfaenger } = zeile
+  if (art === 'start' && empfaenger !== 'leitung' && empfaenger !== 'teilnehmer') {
+    throw new Error(`${rpc}: Empfänger unbekannt: ${empfaenger}`)
+  }
   return {
-    art,
+    ...(art === 'start'
+      ? { art, empfaenger: empfaenger as 'leitung' | 'teilnehmer', gueltig_bis: zeile.gueltig_bis as string }
+      : { art }),
     user_id: zeile.user_id as string,
     hunt_id: zeile.hunt_id as string,
     jagdname: zeile.jagdname as string,
@@ -95,7 +113,10 @@ export type Nachricht = {
    * ohne Sprung. Die Art steht daneben; morgens bleiben die Daten wie vor
    * CN-427.
    */
-  data: { type: 'ortung'; huntId: string } | { type: 'ortung'; huntId: string; art: 'noch_an'; tagesende: string }
+  data:
+    | { type: 'ortung'; huntId: string }
+    | { type: 'ortung'; huntId: string; art: 'noch_an'; tagesende: string }
+    | { type: 'ortung'; huntId: string; art: 'start' }
   /**
    * Sekunden, die Expo die Nachricht zustellbar hält (CN-426: `ttl` statt
    * `expiration`, `ttl` hat bei Expo Vorrang). Berechnet unmittelbar vor dem
@@ -136,13 +157,14 @@ export type Auswertung = {
  * 30-min-Fensters schickt morgens nur wenige Sekunden `ttl`; Android (Doze)
  * stellt sie dann womöglich nie zu — nicht neu gegenüber `expiration`.
  */
-const ZUSTELLBAR_MS: Record<Art, number> = {
+const ZUSTELLBAR_MS: Record<Exclude<Art, 'start'>, number> = {
   noch_aus: 30 * 60 * 1000,
   noch_an: (3 * 60 + 30) * 60 * 1000,
 }
 
 function ttl(a: Anspruch, jetzt: number): number {
-  return Math.max(1, Math.ceil((Date.parse(a.zeitpunkt) + ZUSTELLBAR_MS[a.art] - jetzt) / 1000))
+  const bis = a.art === 'start' ? Date.parse(a.gueltig_bis) : Date.parse(a.zeitpunkt) + ZUSTELLBAR_MS[a.art]
+  return Math.max(1, Math.ceil((bis - jetzt) / 1000))
 }
 
 function inhalt(a: Anspruch): Pick<Nachricht, 'title' | 'body' | 'data'> {
@@ -151,6 +173,15 @@ function inhalt(a: Anspruch): Pick<Nachricht, 'title' | 'body' | 'data'> {
       title: 'Jagdzeit vorbei',
       body: `Deine Ortung für ‚${a.jagdname}‘ ist noch an. Für heute abmelden?`,
       data: { type: 'ortung', huntId: a.hunt_id, art: 'noch_an', tagesende: new Date(Date.parse(a.zeitpunkt)).toISOString() },
+    }
+  }
+  if (a.art === 'start') {
+    // Der zweite Satz stimmt auch im Funkloch und auf der Anfahrt (E5).
+    return {
+      ...(a.empfaenger === 'leitung'
+        ? { title: 'Jagd ist jetzt live', body: `‚${a.jagdname}‘ ist wie geplant gestartet.` }
+        : { title: 'Jagd läuft', body: `‚${a.jagdname}‘ hat begonnen. Von dir kam noch kein Standort — tippe zum Öffnen.` }),
+      data: { type: 'ortung', huntId: a.hunt_id, art: 'start' },
     }
   }
   return {
@@ -175,6 +206,10 @@ export function baueNachrichten(
 ): Ziel[] {
   const ziele: Ziel[] = []
   ansprueche.forEach((a, i) => {
+    // Das geplante Ende kann zwischen Beanspruchen und Versand verstreichen:
+    // dann gar keine Nachricht, statt „Jagd ist jetzt live" nach dem Ende (Codex
+    // CN-460 B1). Der Anspruch bleibt beansprucht — es gibt nichts zu wiederholen.
+    if (a.art === 'start' && Date.parse(a.gueltig_bis) <= jetzt) return
     for (const an of anmeldungen) {
       if (an.user_id !== a.user_id) continue
       const token = (an.subscription as { expoPushToken?: unknown } | null)?.expoPushToken
