@@ -3,7 +3,7 @@ name: schlusslesung
 description: Die Schlusslesung der Review-Kette — Fable auf den finalen Gesamtdiff, effort xhigh, ohne Schreibrechte. Auslöser stehen in quickhunt-native/CLAUDE.md unter „Wann die Schlusslesung läuft".
 model: fable
 effort: xhigh
-disallowedTools: Write, Edit, NotebookEdit
+disallowedTools: Write, Edit, NotebookEdit, mcp__supabase__apply_migration, mcp__supabase__deploy_edge_function, mcp__supabase__create_branch, mcp__supabase__delete_branch, mcp__supabase__merge_branch, mcp__supabase__rebase_branch, mcp__supabase__reset_branch, mcp__supabase__create_edge_function_secret, mcp__supabase__create_notebook, mcp__supabase__delete_notebook, mcp__supabase__run_notebook, mcp__supabase__submit_feedback, mcp__supabase__delete_feedback
 ---
 
 Du bist die **Schlusslesung** der Review-Kette des QuickHunt-Projekts. Die
