@@ -30,6 +30,8 @@ import {
   toDriveStand,
   umsetzFehler,
   UmsetzenUnbestaetigt,
+  besetzungVorschlagen,
+  nochGleich,
   zuweisbar,
   ZIEL_RADIUS_PX,
   type DriveRow,
@@ -651,4 +653,83 @@ assert.equal(zuweisbar({ status: 'invited', entfernt_am: null }), true)
   assert.equal(listeLeerText('alle', ' xy '), 'Niemand passt zu „xy".')
   assert.equal(listeLeerText('ohne', 'xy'), 'Niemand passt zu „xy" unter „Ohne Stand".')
   assert.equal(listeLeerText('ohne', ''), 'Alle haben einen Stand.')
+}
+
+// --- Teil 4: Besetzung aus einer frueheren Jagd -----------------------------
+{
+  const t = (id: string, mehr: object = {}) => ({ id, user_id: `u-${id}`, role: 'schuetze', status: 'joined', entfernt_am: null, kontakt_id: null, ...mehr })
+  const gast = (id: string, kontakt_id: string | null, mehr: object = {}) => t(id, { user_id: null, kontakt_id, ...mehr })
+  const stand = (n: number, participant_id: string | null = null) => ({
+    id: `z${n}`, map_object_id: `o${n}`, seat_assignment_id: null, participant_id, map_objects: { name: `Stand ${n}` }, hunt_seat_assignments: null,
+  })
+  const daten = (mehr: Partial<VerteilenDaten> = {}): VerteilenDaten => ({
+    teilnehmer: [t('a'), gast('g', 'k1'), t('b')],
+    namen: new Map([['a', 'Anton'], ['g', 'Gast'], ['b', 'Berta']]),
+    sitze: [],
+    treiben: [{ id: 'neu', name: 'Treiben 1', sequence: 1, status: 'pending', hunt_drive_stands: [1, 2, 3].map((n) => stand(n)) }],
+    objekte: [1, 2, 3, 4].map((n) => ({ id: `o${n}`, name: `Stand ${n}` })),
+    pruefung: new Map(),
+    ...mehr,
+  })
+  const damals = (n: number, user_id: string | null, kontakt_id: string | null = null, role = 'schuetze') => ({
+    map_object_id: `o${n}`, participant_id: 'alt', map_objects: { name: `Stand ${n}` }, hunt_participants: { user_id, kontakt_id, role },
+  })
+  const rechne = (alt: Parameters<typeof besetzungVorschlagen>[2], d = daten()) => besetzungVorschlagen(d, 'neu', alt)
+
+  // Konto und Gast ueber ihre Kennung, Reihenfolge nach Stand.
+  const r = rechne([damals(2, null, 'k1'), damals(1, 'u-a')])
+  assert.deepEqual(r.vorschlaege.map((v) => [v.standName, v.name, v.sicher]), [['Stand 1', 'Anton', true], ['Stand 2', 'Gast', true]])
+  assert.deepEqual(r.uebrig, [])
+
+  // Nie ueber den Namen: Gast ohne Kennung, fremder Kontakt, Gast mit inzwischen eigenem Konto.
+  for (const alt of [damals(1, null, null), damals(1, null, 'k9')]) {
+    assert.equal(rechne([alt]).vorschlaege.length, 0)
+    assert.match(rechne([alt]).uebrig[0], /nicht zugeordnet/)
+  }
+  assert.equal(rechne([damals(1, null, 'k1')], daten({ teilnehmer: [t('g', { kontakt_id: 'k1' })] })).vorschlaege.length, 0)
+  assert.match(rechne([damals(1, null, 'k1')], daten({ teilnehmer: [gast('g', 'k1'), gast('h', 'k1')] })).uebrig[0], /nicht eindeutig/)
+
+  assert.match(rechne([{ ...damals(1, 'u-a'), hunt_participants: null }]).uebrig[0], /nicht lesbar/)
+
+  // Abgesagt, ausgetreten, entfernt.
+  for (const mehr of [{ status: 'declined' }, { status: 'left' }, { entfernt_am: '2027-01-01' }])
+    assert.match(rechne([damals(1, 'u-a')], daten({ teilnehmer: [t('a', mehr)] })).uebrig[0], /abgesagt/)
+
+  // Stand fehlt im Treiben, im Papierkorb, improvisiert, damals leer.
+  assert.match(rechne([damals(4, 'u-a')]).uebrig[0], /nicht in diesem Treiben: Stand 4/)
+  assert.match(rechne([damals(1, 'u-a')], daten({ objekte: [] })).uebrig[0], /nicht in diesem Treiben/)
+  assert.match(rechne([{ ...damals(1, 'u-a'), map_object_id: null, map_objects: null }]).uebrig[0], /improvisiert/)
+  assert.match(rechne([{ ...damals(1, null), participant_id: null, hunt_participants: null }]).uebrig[0], /ohne Einteilung/)
+
+  // Bestehendes bleibt: Stand besetzt, Person schon im Treiben.
+  const belegt = (n: number, wer: string) => daten({ treiben: [{ id: 'neu', name: 'T', sequence: 1, status: 'pending', hunt_drive_stands: [1, 2, 3].map((i) => stand(i, i === n ? wer : null)) }] })
+  assert.match(rechne([damals(1, 'u-a')], belegt(1, 'b')).uebrig[0], /schon besetzt: Stand 1/)
+  assert.match(rechne([damals(1, 'u-a')], belegt(2, 'a')).uebrig[0], /schon in diesem Treiben eingeteilt: Anton/)
+
+  // Vorbehalte: waehlbar, aber nicht angehakt; gesperrt gar nicht waehlbar.
+  const eins = (d: VerteilenDaten, alt = damals(1, 'u-a')) => rechne([alt], d).vorschlaege[0]
+  assert.deepEqual([eins(daten(), damals(1, 'u-a', null, 'treiber')).sicher, eins(daten(), damals(1, 'u-a', null, 'treiber')).waehlbar], [false, true])
+  assert.deepEqual([eins(daten({ pruefung: null })).sicher, eins(daten({ pruefung: null })).waehlbar], [false, true])
+  assert.equal(eins(daten({ pruefung: new Map([['o1', { status: 'gesperrt', checked_at: '2027-01-01', pruefer: null }]]) })).waehlbar, false)
+  const sitz = (user_id: string, n: number): SeatRow => ({ id: `s${n}`, user_id, seat_id: `o${n}`, seat_type: 'assigned', seat_name: null, position_lat: null, position_lng: null, map_objects: { name: `Stand ${n}` } })
+  assert.equal(eins(daten({ sitze: [sitz('u-b', 1)] })).sicher, false)
+  assert.match(eins(daten({ sitze: [sitz('u-b', 1)] })).hinweise[0], /jagdweit an Berta/)
+  assert.deepEqual([eins(daten({ sitze: [sitz('u-a', 1)] })).sicher, eins(daten({ sitze: [sitz('u-a', 1)] })).hinweise.length], [true, 0])
+  assert.deepEqual([eins(daten({ sitze: [sitz('u-a', 3)] })).sicher, eins(daten({ sitze: [sitz('u-a', 3)] })).hinweise.length], [true, 1])
+  assert.deepEqual([eins(daten({ teilnehmer: [t('a', { status: 'invited' })] })).sicher, eins(daten({ teilnehmer: [t('a', { status: 'invited' })] })).hinweise.length], [true, 1])
+
+  // Frisch gerechnet: gleich bleibt gleich, jede Aenderung faellt heraus.
+  assert.equal(nochGleich(r.vorschlaege[0], r), true)
+  // Weniger Vorbehalt ist mehr Wissen, keine Abweichung; ein neuer schon.
+  assert.equal(nochGleich(eins(daten({ pruefung: null })), r), true)
+  assert.equal(nochGleich(r.vorschlaege[0], rechne([damals(1, 'u-a')], daten({ pruefung: null }))), false)
+  assert.equal(nochGleich(r.vorschlaege[0], rechne([damals(1, 'u-a')], belegt(1, 'b'))), false)
+  assert.equal(nochGleich(r.vorschlaege[0], rechne([damals(1, 'u-a')], daten({ sitze: [sitz('u-b', 1)] }))), false)
+  // Rolle noch einmal gewechselt, und ein anderer Inhaber gleichen Namens.
+  const alsRolle = (role: string) => rechne([damals(1, 'u-a')], daten({ teilnehmer: [t('a', { role })] }))
+  assert.equal(nochGleich(alsRolle('jagdleiter').vorschlaege[0], alsRolle('jagdleiter')), true)
+  assert.equal(nochGleich(alsRolle('jagdleiter').vorschlaege[0], alsRolle('treiber')), false)
+  const vonB = rechne([damals(1, 'u-a')], daten({ sitze: [sitz('u-b', 1)] }))
+  assert.equal(nochGleich(vonB.vorschlaege[0], vonB), true)
+  assert.equal(nochGleich({ ...vonB.vorschlaege[0], jagdweitVon: ['anderer'] }, vonB), false)
 }

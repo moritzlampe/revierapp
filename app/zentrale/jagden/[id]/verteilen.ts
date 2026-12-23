@@ -255,6 +255,8 @@ export interface TeilnehmerRoh {
   role: string | null
   status: string | null
   entfernt_am: string | null
+  /** Adressbucheintrag hinter einer Gastzeile (106). Nur der Besetzungsvorschlag liest ihn. */
+  kontakt_id?: string | null
 }
 
 /** Jüngste Prüfung eines Standes (`map_object_letzte_pruefung`, 117). */
@@ -1004,4 +1006,159 @@ export function listeLeerText(filter: ListenFilter, suche: string): string {
   if (filter === 'zugesagt') return 'Noch niemand hat zugesagt.'
   if (filter === 'offen') return 'Niemand ist mehr offen.'
   return 'Noch niemand eingeladen.'
+}
+
+// ===========================================================================
+// Teil 4 — Besetzung aus einer früheren Jagd vorschlagen (23.12.2026)
+// ===========================================================================
+
+/** Eine Standzeile des früheren Treibens samt der Person darauf. */
+export interface FruehererStand {
+  map_object_id: string | null
+  participant_id: string | null
+  map_objects: { name: string } | null
+  hunt_participants: { user_id: string | null; kontakt_id: string | null; role: string | null } | null
+}
+
+export interface Besetzung {
+  /** `hunt_drive_stands.id` im neuen Treiben. */
+  zeileId: string
+  standName: string
+  teilnahmeId: string
+  name: string
+  /** Sichere Treffer sind vorab angehakt, alles mit Vorbehalt nicht. */
+  sicher: boolean
+  /** Gesperrt sperrt wie beim Einteilen von Hand (D2). */
+  waehlbar: boolean
+  hinweise: string[]
+  /** Wer den Stand jagdweit hält. Der Hinweis nennt nur Namen, und die können gleich sein. */
+  jagdweitVon: string[]
+}
+
+export interface Besetzungsvorschlag {
+  vorschlaege: Besetzung[]
+  /** Was von damals nicht vorgeschlagen wird, je Grund ein Satz. Nie still. */
+  uebrig: string[]
+}
+
+/**
+ * Wer damals auf einem Stand eingeteilt war, der auch im neuen Treiben steht,
+ * wird dort wieder vorgeschlagen (Notiz Söder §5.2).
+ *
+ * **Wiedererkannt wird nur über Kennungen, nie über den Namen:** der Stand über
+ * das Kartenobjekt, die Person über `user_id`, ein Gast ohne Konto über
+ * `kontakt_id`. Zwei Gäste gleichen Namens sind zwei Menschen.
+ */
+export function besetzungVorschlagen(
+  daten: VerteilenDaten,
+  treibenId: string,
+  frueher: readonly FruehererStand[],
+): Besetzungsvorschlag {
+  const roh = daten.treiben.find((d) => d.id === treibenId)
+  const ziel = roh ? alsTreiben(roh).stands : []
+  const seating = buildHuntSeating(daten.sitze, refs(daten.teilnehmer))
+  const vorschlaege: Besetzung[] = []
+  let leer = 0
+  let improvisiert = 0
+  let unlesbar = 0
+  let fremd = 0
+  let raus = 0
+  const schonDrin: string[] = []
+  const standFehlt: string[] = []
+  const besetzt: string[] = []
+
+  for (const alt of frueher) {
+    if (!alt.participant_id) {
+      leer++
+      continue
+    }
+    if (!alt.map_object_id) {
+      improvisiert++
+      continue
+    }
+    const stand = ziel.find((s) => s.kind === 'fixed' && s.standId === alt.map_object_id)
+    if (!stand || !standGueltig(daten, stand)) {
+      standFehlt.push(alt.map_objects?.name ?? 'ein gelöschter Stand')
+      continue
+    }
+    const p = alt.hunt_participants
+    if (!p) {
+      unlesbar++
+      continue
+    }
+    const gleiche = daten.teilnehmer.filter((t) =>
+      p.user_id ? t.user_id === p.user_id : !!p.kontakt_id && !t.user_id && t.kontakt_id === p.kontakt_id,
+    )
+    const dabei = gleiche.filter(zuweisbar)
+    if (dabei.length !== 1) {
+      // Derselbe Kontakt zweimal eingetragen: welche Zeile gemeint ist, weiss niemand.
+      if (gleiche.length > 0 && dabei.length === 0) raus++
+      else fremd++
+      continue
+    }
+    const t = dabei[0]
+    const name = nameVon(daten, t.id)
+    if (ziel.some((s) => s.participantId === t.id)) {
+      schonDrin.push(name)
+      continue
+    }
+    if (stand.participantId) {
+      besetzt.push(stand.name)
+      continue
+    }
+
+    const hinweise: string[] = []
+    const zustand = sperre(daten, stand)
+    if (zustand === 'gesperrt') hinweise.push('Stand ist gesperrt')
+    if (zustand === 'unbekannt') hinweise.push('Sperre gerade nicht feststellbar')
+    if (t.role !== p.role)
+      hinweise.push(`jetzt ${t.role === 'treiber' ? 'Treiber' : t.role === 'jagdleiter' ? 'Jagdleiter' : t.role === 'schuetze' ? 'Schütze' : 'ohne bekannte Rolle'}`)
+    const jagdweitVon = [...seating].filter(([pid, s]) => s.standId === stand.standId && pid !== t.id).map(([pid]) => pid)
+    for (const pid of jagdweitVon) hinweise.push(`jagdweit an ${nameVon(daten, pid)} vergeben`)
+    const sicher = hinweise.length === 0
+    const jagdweit = seating.get(t.id)
+    if (jagdweit && jagdweit.standId !== stand.standId)
+      hinweise.push(`jagdweit auf ${jagdweit.name}, in diesem Treiben gilt dann ${stand.name}`)
+    if (t.status === 'invited') hinweise.push('hat noch nicht zugesagt')
+    vorschlaege.push({
+      zeileId: stand.id,
+      standName: stand.name,
+      teilnahmeId: t.id,
+      name,
+      sicher,
+      waehlbar: zustand !== 'gesperrt',
+      hinweise,
+      jagdweitVon,
+    })
+  }
+
+  const uebrig: string[] = []
+  const satz = (n: number, text: string) => n > 0 && uebrig.push(`${n} ${text}`)
+  satz(schonDrin.length, `schon in diesem Treiben eingeteilt: ${schonDrin.join(', ')}`)
+  satz(besetzt.length, `Stand schon besetzt: ${besetzt.join(', ')}`)
+  satz(standFehlt.length, `Stand nicht in diesem Treiben: ${standFehlt.join(', ')}`)
+  satz(unlesbar, 'damals eingeteilt, aber für dich nicht lesbar')
+  satz(fremd, 'von damals nicht zugeordnet (nicht eingeladen oder nicht eindeutig)')
+  satz(raus, 'abgesagt, ausgetreten oder entfernt')
+  satz(improvisiert, 'damals auf einem improvisierten Stand')
+  satz(leer, 'damals ohne Einteilung')
+  return {
+    vorschlaege: vorschlaege.sort((a, b) => a.standName.localeCompare(b.standName, 'de', { numeric: true })),
+    uebrig,
+  }
+}
+
+/** Nach dem Klick frisch gerechnet: gilt der angehakte Vorschlag noch, ohne neuen Vorbehalt? */
+export function nochGleich(alt: Besetzung, frisch: Besetzungsvorschlag): boolean {
+  const neu = frisch.vorschlaege.find((v) => v.zeileId === alt.zeileId)
+  return !!neu && neu.waehlbar && ohneNeuenVorbehalt(alt, neu)
+}
+
+/** Dieselbe Person, und kein Hinweis, den man beim Anhaken nicht gesehen hat. */
+export function ohneNeuenVorbehalt(alt: Besetzung, neu: Besetzung): boolean {
+  return (
+    neu.teilnahmeId === alt.teilnahmeId &&
+    neu.hinweise.every((h) => alt.hinweise.includes(h)) &&
+    neu.jagdweitVon.every((pid) => alt.jagdweitVon.includes(pid))
+  )
 }

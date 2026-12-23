@@ -830,6 +830,47 @@
   margin: 0;
 }
 
+.jagd-besetzung {
+  margin: 12px 0;
+}
+
+.jagd-besetzung-wahl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.jagd-besetzung-wahl label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--z-text-secondary);
+}
+
+.jagd-besetzung-wahl select {
+  min-width: 200px;
+  padding: 6px 8px;
+  border: 1px solid var(--z-border);
+  border-radius: 6px;
+}
+
+.jagd-besetzung-liste li {
+  padding: 3px 0;
+}
+
+/* Fokusziel nach dem Lauf, kein Bedienelement. */
+.jagd-besetzung:focus,
+.jagd-besetzung-ergebnis:focus {
+  outline: none;
+}
+
+.jagd-besetzung-liste {
+  list-style: none;
+  margin: 12px 0;
+  padding: 0;
+}
+
 .jagd-verteilen-ausgeschieden ul {
   margin: 0.25rem 0 1rem;
   padding-left: 1.25rem;

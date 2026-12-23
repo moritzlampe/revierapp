@@ -10,6 +10,7 @@ import { STAND_TYPEN } from '../../objekte'
 import type { AblageProps, Punkt } from '../../revierkarte-map'
 import { schreibe, SchreibFehler } from '../../schreiben'
 import { vorbereitbar } from '../jagden'
+import BesetzungVorschlag from './besetzung-vorschlag'
 import StaendeFreigabe, { type FreigabeDaten } from './staende-freigabe'
 import {
   adhocPunkte,
@@ -81,6 +82,7 @@ let schreibtGerade = false
 export interface VerteilenProps {
   jagdId: string
   revierId: string
+  eigeneId: string
   teilnehmer: TeilnehmerRoh[]
   namen: Record<string, string>
   sitze: SeatRow[]
@@ -97,7 +99,7 @@ export interface VerteilenProps {
 const SITZ_SELECT = 'id, user_id, seat_id, seat_type, seat_name, position_lat, position_lng, map_objects ( name )'
 const TREIBEN_SELECT =
   'id, name, sequence, status, hunt_drive_stands ( id, map_object_id, seat_assignment_id, participant_id, map_objects ( name ), hunt_seat_assignments ( seat_name ) )'
-const TEILNEHMER_SELECT = 'id, user_id, role, status, entfernt_am'
+const TEILNEHMER_SELECT = 'id, user_id, role, status, entfernt_am, kontakt_id'
 
 /** Eine offene Rückfrage — sie hängt an IDs und am Bild, nicht an der Zeilenposition (E1). */
 interface Frage {
@@ -272,6 +274,28 @@ export default function VerteilenBereich(props: VerteilenProps) {
       return
     }
     void schreiben({ teilnahmeId, spalte, standId, bild: b })
+  }
+
+  /**
+   * Der Schreibriegel für Arbeiten ausserhalb einer Zelle (Besetzungsvorschlag).
+   * Gibt die Fehlermeldung zurück: sie gehört dorthin, wo geklickt wurde.
+   */
+  async function mitRiegel(arbeit: () => Promise<void>): Promise<string | null> {
+    if (schreibtGerade) return 'Es wird gerade noch etwas anderes geschrieben. Bitte gleich noch einmal.'
+    schreibtGerade = true
+    setFehler(null)
+    setStandwahl(null)
+    setLaeuftZelle('besetzung')
+    try {
+      await arbeit()
+      return null
+    } catch (e) {
+      return e instanceof Abweichung ? e.message : umsetzFehler(e)
+    } finally {
+      schreibtGerade = false
+      setLaeuftZelle(null)
+      startTransition(() => router.refresh())
+    }
   }
 
   async function schreiben(f: Frage) {
@@ -636,6 +660,16 @@ export default function VerteilenBereich(props: VerteilenProps) {
           aufOeffnen={(teilnahmeId, spalte, ort) => setOffen({ teilnahmeId, spalte, ort })}
         />
       )}
+
+      <BesetzungVorschlag
+        revierId={revierId}
+        eigeneId={props.eigeneId}
+        daten={daten}
+        treiben={matrix.spalten.flatMap((s) => (s.treiben && s.schreibbar && s.treiben.stands.length > 0 ? [s.treiben] : []))}
+        gesperrt={busy || frage !== null}
+        frischLesen={frischLesen}
+        mitRiegel={mitRiegel}
+      />
 
       {matrix.ausgeschiedene.length > 0 && (
         <div className="jagd-verteilen-ausgeschieden">

@@ -502,6 +502,7 @@ export default async function JagdDetailPage({
         <VerteilenBereich
           jagdId={jagd.id}
           revierId={revier.id}
+          eigeneId={user.id}
           teilnehmer={teilnehmer}
           namen={teilnehmerNamen}
           sitze={sitze}
