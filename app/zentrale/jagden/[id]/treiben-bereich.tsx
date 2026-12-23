@@ -23,6 +23,7 @@ import {
   standDiff,
   type Treiben,
 } from './treiben'
+import { planwechsel, STAND_AUFNEHMEN, type StandAufnehmen } from './verteilen'
 
 /**
  * Treiben & Stände — Portal-Phase 4b, Schnitt 1.
@@ -121,6 +122,9 @@ export default function TreibenBereich({
    * Belegung nachträglich zu ersetzen (Codex Delta C1).
    */
   const loeschVersuch = useRef(0)
+  /** Von der Verteilen-Karte vorgemerkter Stand (K2), bis zum Speichern oder Schliessen. */
+  const [vorgemerkt, setVorgemerkt] = useState<{ id: string; name: string } | null>(null)
+  const titel = useRef<HTMLHeadingElement>(null)
   const [fehler, setFehler] = useState<string | null>(null)
   const [laeuft, setLaeuft] = useState(false)
   /**
@@ -268,10 +272,14 @@ export default function TreibenBereich({
    */
   const flaecheZeichenbar = nurEinRing(ringe)
 
+  /** Ein Entwurf, der verloren ginge — auch ein geleerter Name, den man noch nicht speichern kann. */
+  const geaendert =
+    offen !== null && (diff.loeschen.length > 0 || diff.legen.length > 0 || nameNeu !== offen.name || flaecheNeu)
   const speicherbar =
     !nameLeer && (diff.loeschen.length > 0 || diff.legen.length > 0 || nameGeaendert || flaecheNeu)
 
   function oeffnen(t: Treiben) {
+    setVorgemerkt(null)
     setOffenId(t.id)
     setMarkiert(markierungAus(t))
     setName(t.name)
@@ -298,6 +306,7 @@ export default function TreibenBereich({
     setVoll(false)
     setKino(false)
     setOffenId(null)
+    setVorgemerkt(null)
     setMarkiert(new Set())
     setName('')
     setArt('staende')
@@ -347,6 +356,30 @@ export default function TreibenBereich({
     setAbwahlFrage(null)
     setMarkiert((vorher) => new Set([...vorher, ...ids]))
   }
+  /**
+   * „Stand ins Treiben aufnehmen" von der Verteilen-Karte (K2): öffnet den
+   * Editor mit dem Stand vorgemerkt, gespeichert wird hier. Ein offener Entwurf
+   * eines anderen Treibens wird nicht verworfen. Ohne Abhängigkeiten, damit der
+   * Listener immer den aktuellen Stand sieht.
+   */
+  useEffect(() => {
+    const auf = (e: Event) => {
+      const { treibenId, standId, standName } = (e as CustomEvent<StandAufnehmen>).detail
+      const t = treiben.find((x) => x.id === treibenId)
+      titel.current?.focus()
+      if (laeuftRef.current || pending) return setFehler('Es wird gerade noch gespeichert. Bitte gleich noch einmal.')
+      if (!t || !bearbeitbar(t.status) || !sichtbar.has(standId))
+        return setFehler(`${standName} lässt sich hier nicht aufnehmen. Bitte die Seite neu laden.`)
+      if (offen && offen.id !== t.id && geaendert)
+        return setFehler(`„${offen.name}“ hat ungespeicherte Änderungen. Bitte zuerst speichern oder schließen.`)
+      if (offenId !== t.id) oeffnen(t)
+      setArt('staende')
+      hinzufuegen([standId])
+      setVorgemerkt({ id: standId, name: standName })
+    }
+    window.addEventListener(STAND_AUFNEHMEN, auf)
+    return () => window.removeEventListener(STAND_AUFNEHMEN, auf)
+  })
   const gruppeUebernehmen = (gruppe: Standgruppe) => hinzufuegen(gruppe.staende.filter((id) => sichtbar.has(id)))
 
   /**
@@ -444,6 +477,12 @@ export default function TreibenBereich({
       },
     )
   }
+
+  /** Was das Anlegen am geltenden Plan ändert — steht da, sobald ein Name getippt ist. */
+  const wechselNeu =
+    sichtbarerName(neu).length === 0
+      ? null
+      : planwechsel(treiben, [...treiben, { id: 'neu', name: sichtbarerName(neu), status: 'pending' }])
 
   function anlegen() {
     const sauber = sichtbarerName(neu)
@@ -714,7 +753,7 @@ export default function TreibenBereich({
           sind: dessen h2 ist versal, gesperrt und sekundär — hier stünde es neben
           drei normalen Abschnittsüberschriften und wäre die zweite Ausnahme
           statt einer Korrektur. */}
-      <h2 id="jagd-treiben-titel" className="jagden-abschnitt">
+      <h2 id="jagd-treiben-titel" ref={titel} tabIndex={-1} className="jagden-abschnitt">
         Treiben &amp; Stände
       </h2>
 
@@ -797,6 +836,9 @@ export default function TreibenBereich({
                               ? '; niemand ist eingeteilt.'
                               : `, eingeteilt sind: ${loeschBelegung.namen.join(', ')}.`}
                       </span>
+                      {planwechsel(treiben, treiben.filter((x) => x.id !== t.id)) && (
+                        <span className="jagd-treiben-frage">{planwechsel(treiben, treiben.filter((x) => x.id !== t.id))}</span>
+                      )}
                       <button
                         type="button"
                         className="zentrale-knopf"
@@ -893,6 +935,11 @@ export default function TreibenBereich({
 
                 {offenId === t.id && (
                   <div className="jagd-treiben-editor">
+                    {vorgemerkt && markiert.has(vorgemerkt.id) && (
+                      <p className="zentrale-hinweis" role="status">
+                        {vorgemerkt.name} ist markiert. Aufgenommen wird er erst mit dem Speichern.
+                      </p>
+                    )}
                     <label className="jagd-treiben-feld">
                       <span>Name</span>
                       <input
@@ -1155,6 +1202,11 @@ export default function TreibenBereich({
           Anlegen
         </button>
       </div>
+      {wechselNeu && (
+        <p className="zentrale-hinweis">
+          {wechselNeu}
+        </p>
+      )}
     </section>
   )
 }

@@ -32,6 +32,10 @@ import {
   UmsetzenUnbestaetigt,
   besetzungVorschlagen,
   nochGleich,
+  geltendeSpalte,
+  planwechsel,
+  standAufnehmbar,
+  treibenInKraft,
   zuweisbar,
   ZIEL_RADIUS_PX,
   type DriveRow,
@@ -560,6 +564,7 @@ assert.equal(zuweisbar({ status: 'invited', entfernt_am: null }), true)
   assert.equal(standGrund(d, 't1', 'K4', 'K4'), 'K4 gehört nicht zur Standmenge von Treiben 1')
   assert.equal(standGrund(d, 't1', 'K3', 'K3'), null)
   assert.equal(standGrund(d, JAGDWEIT, 'K4', 'K4'), null, 'jagdweit jeder Revierstand')
+  assert.deepEqual([standAufnehmbar(d, 't1', 'K4'), standAufnehmbar(d, 't1', 'K3'), standAufnehmbar(d, JAGDWEIT, 'K4'), standAufnehmbar(d, 't1', 's-adhoc')], [true, false, false, false])
   assert.equal(standGrund(d, JAGDWEIT, 's-adhoc', 'Kanzel Bach'), 'Kanzel Bach: Ad-hoc-Sitz — jagdweit nur in der App umzusetzen')
   d.pruefung = new Map([['K3', { status: 'gesperrt', checked_at: '2026-10-01', pruefer: null }]])
   assert.match(standGrund(d, 't1', 'K3', 'K3') ?? '', /^K3: gesperrt seit /)
@@ -732,4 +737,24 @@ assert.equal(zuweisbar({ status: 'invited', entfernt_am: null }), true)
   const vonB = rechne([damals(1, 'u-a')], daten({ sitze: [sitz('u-b', 1)] }))
   assert.equal(nochGleich(vonB.vorschlaege[0], vonB), true)
   assert.equal(nochGleich({ ...vonB.vorschlaege[0], jagdweitVon: ['anderer'] }, vonB), false)
+}
+
+// --- Treiben in Kraft (K2), Faelle aus der App (`treiben-in-kraft.test.ts`) ---
+{
+  const d = (id: string, status: string) => ({ id, name: id.toUpperCase(), status })
+  assert.equal(treibenInKraft([]), null)
+  assert.equal(geltendeSpalte([d('a', 'pending')]), 'a')
+  assert.equal(geltendeSpalte([d('a', 'active')]), 'a')
+  assert.equal(geltendeSpalte([d('a', 'completed')]), JAGDWEIT)
+  assert.equal(geltendeSpalte([d('a', 'pending'), d('b', 'active')]), 'b')
+  assert.equal(geltendeSpalte([d('a', 'pending'), d('b', 'pending')]), JAGDWEIT)
+  assert.equal(geltendeSpalte([d('a', 'completed'), d('b', 'pending')]), JAGDWEIT, 'eins beendet, eins geplant: wie die App')
+
+  const [a, b, c] = [d('a', 'pending'), d('b', 'pending'), d('c', 'pending')]
+  assert.match(planwechsel([], [a]) ?? '', /sofort der Plan von „A“/)
+  assert.match(planwechsel([a], [a, b]) ?? '', /„Jagdweit“/)
+  assert.match(planwechsel([a, b], [b]) ?? '', /sofort der Plan von „B“/)
+  assert.equal(planwechsel([a], []), 'Danach gilt in der App „Jagdweit“.')
+  assert.equal(planwechsel([a, b], [a, b, c]), null)
+  assert.equal(planwechsel([d('x', 'completed')], [d('x', 'completed'), a]), null)
 }

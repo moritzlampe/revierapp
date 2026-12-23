@@ -27,6 +27,10 @@ import {
   entfernenAngebot,
   gleichesBild,
   JAGDWEIT,
+  STAND_AUFNEHMEN,
+  geltendeSpalte,
+  standAufnehmbar,
+  type StandAufnehmen,
   kartenNamen,
   leerenText,
   naechsterStand,
@@ -107,6 +111,8 @@ interface Frage {
   spalte: string
   standId: string | null
   bild: Bild
+  /** Die Kartenspalte war nicht gewählt, sondern die geltende: wechselt sie, wird nicht geschrieben (K2). */
+  automatisch: boolean
 }
 
 /** Die Rückfrage gilt nicht mehr — nichts geschrieben (E10). */
@@ -137,7 +143,8 @@ export default function VerteilenBereich(props: VerteilenProps) {
   const [fehler, setFehler] = useState<string | null>(null)
   const [frage, setFrage] = useState<Frage | null>(null)
   const [offen, setOffen] = useState<{ teilnahmeId: string; spalte: string; ort: DOMRect } | null>(null)
-  const [kartenWahl, setKartenSpalte] = useState(JAGDWEIT)
+  /** Nur die EIGENE Wahl; `null` = die Karte folgt der Spalte, die in der App gilt (K2). */
+  const [kartenWahl, setKartenWahl] = useState<string | null>(null)
   /** Wohin der Fokus nach Escape oder einer abgeschlossenen Auswahl zurückkehrt (E1). */
   const fokusZiel = useRef<string | null>(null)
   /**
@@ -147,13 +154,13 @@ export default function VerteilenBereich(props: VerteilenProps) {
    */
   const [herkunft, setHerkunft] = useState<'matrix' | 'karte'>('matrix')
   /** Der auf der Karte gewählte Stand, für den ein Name gesucht wird (E13). */
-  const [standwahlRoh, setStandwahl] = useState<string | null>(null)
+  const [standwahlRoh, setStandwahl] = useState<{ standId: string; spalte: string } | null>(null)
   /**
    * Der laufende Zug (E14). **Getrennt von der Standwahl** (Codex D1): die
    * Karte bekommt `zug?.ziel ?? standwahl` als `auswahlId`, und ein Zug
    * beendet die Standwahl, statt sie zu überschreiben.
    */
-  const [zug, setZug] = useState<{ nr: number; teilnahmeId: string; ziel: string | null } | null>(null)
+  const [zug, setZug] = useState<{ nr: number; teilnahmeId: string; spalte: string; ziel: string | null } | null>(null)
   /**
    * Die Nummer des gültigen Zugs. Sie reist im `dataTransfer` mit (Codex D3),
    * und jede Änderung der Daten zählt sie hoch: `dragend` kommt nicht, wenn
@@ -162,7 +169,23 @@ export default function VerteilenBereich(props: VerteilenProps) {
    */
   const zugNr = useRef(0)
   /** Warum gerade nicht abgelegt oder gewählt werden kann — steht über der Karte, nie still (E12). */
-  const [kartenHinweis, setKartenHinweis] = useState<string | null>(null)
+  const [kartenHinweis, setKartenHinweisRoh] = useState<{
+    text: string
+    aufnehmen: StandAufnehmen | null
+    /** Der Hinweis gilt nur, solange die Karte diese Spalte zeigt. */
+    spalte: string
+  } | null>(null)
+  const setKartenHinweis = (text: string | null, aufnehmen: StandAufnehmen | null = null) =>
+    // Gleicher Hinweis, gleiches Objekt: `dragover` feuert fortlaufend und zeichnete sonst jedes Mal neu.
+    setKartenHinweisRoh((h) =>
+      text === null
+        ? null
+        : h?.text === text && h.spalte === kartenSpalte && h.aufnehmen?.standId === aufnehmen?.standId
+          ? h
+          : { text, aufnehmen, spalte: kartenSpalte },
+    )
+  /** Der Weg in den Editor überlebt das Ende des Zugs, sonst wäre der Knopf nie zu erreichen. */
+  const kartenHinweisNachZug = () => setKartenHinweisRoh((h) => (h?.aufnehmen ? h : null))
 
   const daten: VerteilenDaten = useMemo(
     () => ({
@@ -181,24 +204,26 @@ export default function VerteilenBereich(props: VerteilenProps) {
   /**
    * **Die Kartenspalte muss es geben** (Fable F1) — abgeleitet beim Rendern,
    * nicht per Effekt nachgezogen. Verschwindet ihr Treiben (gelöscht, dann
-   * Refresh), gilt Jagdweit; ein Effekt käme einen Render zu spät, und in dem
+   * Refresh), gilt wieder die geltende Spalte; ein Effekt käme einen Render zu spät, und in dem
    * griffe die Schützenliste auf die Zelle eines Treibens, das es nicht mehr
    * gibt (im Klicktest so abgestürzt). Vorbestehend seit P2a: die Karte zeigte
    * dann jagdweite Schilder unter dem alten Titel.
    */
-  const kartenSpalte = matrix.spalten.some((s) => s.schluessel === kartenWahl) ? kartenWahl : JAGDWEIT
+  const geltend = geltendeSpalte(props.treiben)
+  const kartenSpalte = kartenWahl !== null && matrix.spalten.some((s) => s.schluessel === kartenWahl) ? kartenWahl : geltend
+  const spalteVon = (schluessel: string) => matrix.spalten.find((s) => s.schluessel === schluessel)
+  const kartenTitel = spalteVon(kartenSpalte)?.titel ?? 'Jagdweit'
   /**
    * Die Standwahl gilt nur, solange die Kartenspalte den Stand noch anbietet
-   * (E13) — und nicht über den automatischen Rückfall auf Jagdweit hinweg:
-   * dort wird jeder Revierstand angeboten, ein Name schriebe dann jagdweit statt
-   * ins verschwundene Treiben (Schlusslesung P2b F1). Der Daten-Effekt räumt
-   * den Rohwert danach ab.
+   * (E13) — und nur in der Spalte, in der sie begann: wechselt diese von selbst,
+   * schriebe ein Name sonst in einen anderen Plan (Schlusslesung P2b F1). Der
+   * Daten-Effekt räumt den Rohwert danach ab.
    */
   const standwahl =
     standwahlRoh &&
-    kartenWahl === kartenSpalte &&
-    angebote(daten, kartenSpalte, '').some((a) => a.standId === standwahlRoh)
-      ? standwahlRoh
+    standwahlRoh.spalte === kartenSpalte &&
+    angebote(daten, kartenSpalte, '').some((a) => a.standId === standwahlRoh.standId)
+      ? standwahlRoh.standId
       : null
 
   // Nach jedem Refresh: eine offene Rückfrage, deren Ausgangszustand nicht mehr
@@ -208,6 +233,9 @@ export default function VerteilenBereich(props: VerteilenProps) {
     if (frage && !gleichesBild(frage.bild, bild(daten, frage.spalte, frage.teilnahmeId, frage.standId))) {
       setFrage(null)
       setFehler('Die Belegung hat sich inzwischen geändert — die Rückfrage ist geschlossen. Bitte neu wählen.')
+    } else if (frage?.automatisch && frage.spalte !== kartenSpalte) {
+      setFrage(null)
+      setFehler('In der App gilt inzwischen ein anderer Plan — die Rückfrage ist geschlossen. Bitte neu wählen.')
     }
     // Jede offene Liste schliesst: neue Daten können das Layout verschieben,
     // und die Liste stünde dann über einer fremden Zeile (Codex Delta 2).
@@ -215,14 +243,18 @@ export default function VerteilenBereich(props: VerteilenProps) {
     // Ein laufender Zug gilt nicht mehr (E14).
     zugNr.current++
     setZug(null)
+    // Der Weg in den Editor galt den alten Daten, jeder Hinweis seiner Spalte.
+    setKartenHinweisRoh((h) => (h?.aufnehmen || h?.spalte !== kartenSpalte ? null : h))
     // Eine Standwahl, deren Stand die Spalte nicht mehr anbietet, ist vorbei —
     // auch der Rohwert, sonst lebte sie beim Wiederhinzufügen ungefragt auf
     // (Codex P2b B-S7).
-    if (standwahlRoh && !standwahl) setStandwahl(null)
-    // Den Rückfall auf Jagdweit festschreiben: sonst verwürfe die Bedingung
-    // `kartenWahl === kartenSpalte` oben auch jede NEUE Standwahl, bis jemand
-    // den Spaltenkopf anklickt (Codex P2b Delta 2).
-    if (kartenWahl !== kartenSpalte) setKartenSpalte(JAGDWEIT)
+    if (standwahlRoh && !standwahl) {
+      setStandwahl(null)
+      if (standwahlRoh.spalte !== kartenSpalte)
+        setKartenHinweis(`Die Karte zeigt jetzt „${kartenTitel}“ — bitte den Stand neu wählen.`)
+    }
+    // Eine Wahl, deren Treiben weg ist, ist vorbei: sonst lebte sie ungefragt wieder auf.
+    if (kartenWahl !== null && kartenWahl !== kartenSpalte) setKartenWahl(null)
     // Nur auf neue Daten reagieren, nicht auf das Öffnen selbst.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [daten])
@@ -251,7 +283,6 @@ export default function VerteilenBereich(props: VerteilenProps) {
     return () => document.removeEventListener('keydown', taste)
   }, [standwahl])
 
-  const spalteVon = (schluessel: string) => matrix.spalten.find((s) => s.schluessel === schluessel)
 
   /**
    * Auswahl in einer Zelle. Erst die Rückfrage aus dem GELADENEN Bild (E3,
@@ -269,11 +300,12 @@ export default function VerteilenBereich(props: VerteilenProps) {
     setKartenHinweis(null)
     const b = bild(daten, spalte, teilnahmeId, standId)
     if (!b) return
+    const automatisch = von === 'karte' && kartenWahl === null
     if (b.frage || b.zielSperre === 'unbekannt') {
-      setFrage({ teilnahmeId, spalte, standId, bild: b })
+      setFrage({ teilnahmeId, spalte, standId, bild: b, automatisch })
       return
     }
-    void schreiben({ teilnahmeId, spalte, standId, bild: b })
+    void schreiben({ teilnahmeId, spalte, standId, bild: b, automatisch })
   }
 
   /**
@@ -312,6 +344,11 @@ export default function VerteilenBereich(props: VerteilenProps) {
       if (laufend) throw new Abweichung(`${laufend.name} läuft in der App — verteilen erst wieder, wenn es beendet ist.`)
       if (f.spalte !== JAGDWEIT && frisch.treiben.find((t) => t.id === f.spalte)?.status !== 'pending')
         throw new Abweichung('Dieses Treiben ist nicht mehr geplant (gelöscht, gestartet oder beendet). Nichts geschrieben.')
+
+      // Auf der Karte ohne eigene Wahl heisst „dort, wo es gilt". Das Portal hat
+      // kein Realtime: legt die App inzwischen ein Treiben an, gilt anderes.
+      if (f.automatisch && geltendeSpalte(frisch.treiben) !== f.spalte)
+        throw new Abweichung('In der App gilt inzwischen ein anderer Plan. Nichts geschrieben — bitte neu wählen.')
 
       const neu = bild(frisch, f.spalte, f.teilnahmeId, f.standId)
       if (!neu || !gleichesBild(f.bild, neu)) throw new Abweichung(abweichungsText(f.bild, neu))
@@ -448,7 +485,6 @@ export default function VerteilenBereich(props: VerteilenProps) {
     if (leseFehler || status !== 200 || !data || wert !== erwartet) throw new UmsetzenUnbestaetigt()
   }
 
-  const kartenTitel = spalteVon(kartenSpalte)?.titel ?? 'Jagdweit'
   const belegung = useMemo(() => kartenNamen(daten, kartenSpalte), [daten, kartenSpalte])
 
   /**
@@ -479,6 +515,15 @@ export default function VerteilenBereich(props: VerteilenProps) {
   const zielGrund = (teilnahmeId: string, standId: string) =>
     standGrund(daten, kartenSpalte, standId, standName(standId)) ?? personGrund(daten, kartenSpalte, teilnahmeId, standId)
 
+  /** Der Grund als Hinweis, bei einem fehlenden Stand mit dem Weg in den Treiben-Editor. */
+  const grundZeigen = (grund: string | null, standId: string | null) =>
+    setKartenHinweis(
+      grund,
+      grund && standId && standAufnehmbar(daten, kartenSpalte, standId)
+        ? { treibenId: kartenSpalte, standId, standName: standName(standId) }
+        : null,
+    )
+
   function standKlick(standId: string) {
     if (!kartenSchreibbar) {
       setKartenHinweis(
@@ -498,11 +543,11 @@ export default function VerteilenBereich(props: VerteilenProps) {
     // „entfernen" bleibt möglich, Namen sind gesperrt (wie die Matrix-Liste).
     if (!angebote(daten, kartenSpalte, '').some((a) => a.standId === standId)) {
       setStandwahl(null)
-      setKartenHinweis(standGrund(daten, kartenSpalte, standId, standName(standId)))
+      grundZeigen(standGrund(daten, kartenSpalte, standId, standName(standId)), standId)
       return
     }
     setKartenHinweis(null)
-    setStandwahl(standId)
+    setStandwahl({ standId, spalte: kartenSpalte })
   }
 
   function nameWaehlen(teilnahmeId: string) {
@@ -534,13 +579,13 @@ export default function VerteilenBereich(props: VerteilenProps) {
     setStandwahl(null)
     setKartenHinweis(null)
     setFehler(null)
-    setZug({ nr, teilnahmeId, ziel: null })
+    setZug({ nr, teilnahmeId, spalte: kartenSpalte, ziel: null })
   }
 
   function zugEnde() {
     zugNr.current++
     setZug(null)
-    setKartenHinweis(null)
+    kartenHinweisNachZug()
   }
 
   /**
@@ -563,13 +608,14 @@ export default function VerteilenBereich(props: VerteilenProps) {
           // Nur bei Wechsel (Fable F8): Firefox feuert `dragover` fortlaufend.
           setZug((z) => (z && z.ziel !== ziel ? { ...z, ziel } : z))
           const grund = ziel ? zielGrund(zug.teilnahmeId, ziel) : null
-          setKartenHinweis(grund)
+          grundZeigen(grund, ziel)
           return ziel !== null && grund === null
         },
         aufAblage: (zeiger, punkte, roh) => {
           setZug(null)
           setKartenHinweis(null)
-          if (!zug || Number(roh) !== zugNr.current) {
+          // Auch die Spalte: sie kann mit neuen Daten wechseln, bevor der Effekt den Zug entwertet.
+          if (!zug || zug.spalte !== kartenSpalte || Number(roh) !== zugNr.current) {
             setKartenHinweis('Die Daten haben sich während des Ziehens geändert — bitte noch einmal ziehen.')
             return
           }
@@ -577,14 +623,15 @@ export default function VerteilenBereich(props: VerteilenProps) {
           if (!ziel) return
           const grund = zielGrund(zug.teilnahmeId, ziel)
           if (grund) {
-            setKartenHinweis(grund)
+            grundZeigen(grund, ziel)
             return
           }
           waehlen(zug.teilnahmeId, kartenSpalte, ziel, 'karte')
         },
         aufVerlassen: () => {
           setZug((z) => (z && z.ziel !== null ? { ...z, ziel: null } : z))
-          setKartenHinweis(null)
+          // Loslassen auf einem verbotenen Ziel meldet der Browser auch als Verlassen.
+          kartenHinweisNachZug()
         },
       }
     : undefined
@@ -630,11 +677,20 @@ export default function VerteilenBereich(props: VerteilenProps) {
         jagdId={jagdId}
         daten={props.freigabe}
         treibenGestartet={props.treiben.some((t) => t.status !== 'pending')}
+        erstBeimStart={props.treiben.length > 0 && geltend === JAGDWEIT}
       />
 
       {matrix.laeuft && (
         <p className="zentrale-fehler" role="status">
           {matrix.laeuft} läuft in der App — verteilen erst wieder, wenn es beendet ist.
+        </p>
+      )}
+
+      {matrix.spalten.length > 1 && !matrix.laeuft && (
+        <p className="zentrale-sub">
+          {geltend === JAGDWEIT
+            ? 'Solange kein Treiben läuft, gilt in der App „Jagdweit“.'
+            : `In der App gilt „${spalteVon(geltend)?.titel}“: Wer dort einen Stand hat, steht dort. „Jagdweit“ zählt nur für die übrigen.`}
         </p>
       )}
 
@@ -649,8 +705,9 @@ export default function VerteilenBereich(props: VerteilenProps) {
           laeuftZelle={laeuftZelle}
           gesperrt={busy || frage !== null}
           kartenSpalte={kartenSpalte}
+          geltend={matrix.spalten.length > 1 ? geltend : null}
           aufKarte={(s) => {
-            setKartenSpalte(s)
+            setKartenWahl(s)
             setStandwahl(null)
             setKartenHinweis(null)
           }}
@@ -702,7 +759,7 @@ export default function VerteilenBereich(props: VerteilenProps) {
       )}
 
       <p className="zentrale-sub">
-        Karte: {kartenTitel} — Spaltenkopf anklicken, um die Belegung eines Treibens zu sehen. Einteilen: einen
+        <strong>Karte: {kartenTitel}</strong> — Spaltenkopf anklicken, um eine andere Belegung zu sehen. Einteilen: einen
         Namen auf einen Stand ziehen, oder Stand anklicken und dann einen Namen.
       </p>
       {herkunft === 'karte' && meldungen}
@@ -737,7 +794,22 @@ export default function VerteilenBereich(props: VerteilenProps) {
           </div>
           {kartenHinweis && (
             <p className="zentrale-karte-hinweis" role="status">
-              {kartenHinweis}
+              {kartenHinweis.text}
+              {kartenHinweis.aufnehmen && !zug && (
+                <>
+                  {' '}
+                  <button
+                    type="button"
+                    className="zentrale-abbrechen"
+                    onClick={() => {
+                      window.dispatchEvent(new CustomEvent(STAND_AUFNEHMEN, { detail: kartenHinweis.aufnehmen }))
+                      setKartenHinweis(null)
+                    }}
+                  >
+                    Stand ins Treiben aufnehmen
+                  </button>
+                </>
+              )}
             </p>
           )}
         </div>
@@ -922,6 +994,7 @@ function Tabelle({
   laeuftZelle,
   gesperrt,
   kartenSpalte,
+  geltend,
   aufKarte,
   aufOeffnen,
 }: {
@@ -930,6 +1003,8 @@ function Tabelle({
   laeuftZelle: string | null
   gesperrt: boolean
   kartenSpalte: string
+  /** `null` = nur eine Spalte, nichts zu kennzeichnen. */
+  geltend: string | null
   aufKarte: (s: string) => void
   aufOeffnen: (teilnahmeId: string, spalte: string, ort: DOMRect) => void
 }) {
@@ -952,6 +1027,7 @@ function Tabelle({
                   {s.titel}
                 </button>
                 <span className="jagd-verteilen-zaehler">
+                  {s.schluessel === geltend && <strong>gilt in der App · </strong>}
                   {s.ohneStand} ohne Stand · {s.frei} frei
                   {!s.schreibbar && s.treiben && s.treiben.status !== 'pending' ? ` · ${s.treiben.status}` : ''}
                 </span>

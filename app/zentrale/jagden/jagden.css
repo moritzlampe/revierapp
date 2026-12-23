@@ -1029,3 +1029,8 @@
 .jagd-verteilen-karte .zentrale-karte-hinweis {
   pointer-events: none;
 }
+
+/* Der Knopf darin schon; er steht nur da, wenn gerade nicht gezogen wird (K2). */
+.jagd-verteilen-karte .zentrale-karte-hinweis button {
+  pointer-events: auto;
+}

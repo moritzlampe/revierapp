@@ -39,6 +39,7 @@ export default function StaendeFreigabe({
   jagdId,
   daten,
   treibenGestartet,
+  erstBeimStart,
 }: {
   jagdId: string
   daten: FreigabeDaten
@@ -49,6 +50,11 @@ export default function StaendeFreigabe({
    * der Neustart `:417` lässt `started_at` stehen). Die PWA startet keine.
    */
   treibenGestartet: boolean
+  /**
+   * Es gibt Treiben, und keines gilt in der App schon (K2). Gilt eines, nennt
+   * der Banner dessen Stand sofort; ohne Treiben gälte das erste sofort.
+   */
+  erstBeimStart: boolean
 }) {
   const router = useRouter()
   const [laedtNach, starteRefresh] = useTransition()
@@ -158,7 +164,7 @@ export default function StaendeFreigabe({
             : daten.mapOpen
               ? `Stände für Schützen freigegeben: zugesagte Schützen sehen ${was}. ${freigabeKarteFrei(daten.schuetzenSicht)} `
               : `Stände für Schützen verborgen — bis zur Freigabe sieht nur die Leitung die Einteilung. ${freigabeHinweis(daten.scheduledFor, jetzt)} `}
-          Den Stand eines Treibens nennt der Banner in der App erst beim Start.
+          {erstBeimStart && 'Den Stand eines Treibens nennt der Banner in der App erst beim Start.'}
         </p>
         {!offenOhneSchalter && !fragt && (
           <div className="jagd-treiben-knoepfe">

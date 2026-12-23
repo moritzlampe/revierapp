@@ -13,6 +13,11 @@
  * Präzedenz, ist diese Kopie falsch** — dann zeigt die Matrix eine andere
  * Belegung als die App, und genau das soll sie nie (Bauplan B4, E3).
  *
+ * `treibenInKraft` kam später dazu (App `ffdb51f3`, CN-566).
+ *
+ * **Zweite Abweichung, bekannt:** Selbststände (`gesetzt_von`, CN-578) kennt
+ * `effectiveStand` hier nicht.
+ *
  * **Eine Abweichung, bewusst:** kein `coord`. Im Portal liest ihn niemand —
  * die Matrix zeigt Namen, die Karte nimmt die Punkte der Seite. Den Ort der
  * Ad-hoc-Sitze liest seit P2b `adhocPunkte` (Teil 3) direkt aus der Sitzzeile.
@@ -125,6 +130,16 @@ export function buildHuntSeating(
     }
   }
   return seating
+}
+
+/**
+ * Das Treiben, dessen Plan in der App gilt: das laufende, sonst das einzige,
+ * solange es geplant ist. Bei mehreren geplanten gilt bis zum Start „Jagdweit".
+ */
+export function treibenInKraft<D extends { status: string }>(drives: readonly D[]): D | null {
+  const aktiv = drives.find((d) => d.status === 'active')
+  if (aktiv) return aktiv
+  return drives.length === 1 && drives[0].status === 'pending' ? drives[0] : null
 }
 
 export function effectiveStand(
@@ -281,6 +296,37 @@ export interface VerteilenDaten {
 
 /** Der Schlüssel der jagdweiten Spalte; Treiben-Spalten tragen ihre ID. */
 export const JAGDWEIT = 'jagd'
+
+/** Die Spalte, deren Plan in der App gilt (K2, CP-143). */
+export function geltendeSpalte(treiben: readonly { id: string; status: string }[]): string {
+  return treibenInKraft(treiben)?.id ?? JAGDWEIT
+}
+
+/**
+ * Was sich am geltenden Plan ändert, wenn ein Treiben dazukommt oder wegfällt,
+ * `null` = nichts. Die App wechselt ihn sofort und ohne eigenen Hinweis.
+ */
+export function planwechsel(
+  vorher: readonly { id: string; name: string; status: string }[],
+  nachher: readonly { id: string; name: string; status: string }[],
+): string | null {
+  const alt = treibenInKraft(vorher)
+  const neu = treibenInKraft(nachher)
+  if (alt?.id === neu?.id) return null
+  return neu
+    ? `Danach gilt in der App sofort der Plan von „${neu.name}“.`
+    : nachher.length === 0
+      ? 'Danach gilt in der App „Jagdweit“.'
+      : 'Danach gilt in der App „Jagdweit“, bis ein Treiben startet.'
+}
+
+/** Bittet den Treiben-Editor (Geschwister auf der Seite), einen Stand zum Aufnehmen vorzumerken. */
+export const STAND_AUFNEHMEN = 'jagd-stand-aufnehmen'
+export interface StandAufnehmen {
+  treibenId: string
+  standId: string
+  standName: string
+}
 
 /** `gesperrt` | `offen` | `unbekannt` — ein Ladefehler wird nie still zu „offen" (S4). */
 export type Sperre = 'gesperrt' | 'offen' | 'unbekannt'
@@ -812,6 +858,15 @@ export function angebotAus(a: Angebot, daten: Pick<VerteilenDaten, 'pruefung'>):
   return null
 }
 
+/** Fehlt der Stand nur in der Standmenge eines geplanten Treibens? Dann führt ein Knopf in den Treiben-Editor. */
+export function standAufnehmbar(daten: VerteilenDaten, spalte: string, standId: string): boolean {
+  return (
+    daten.treiben.some((d) => d.id === spalte && d.status === 'pending') &&
+    daten.objekte.some((o) => o.id === standId) &&
+    !angebote(daten, spalte, '').some((a) => a.standId === standId)
+  )
+}
+
 /**
  * Warum auf diesen Stand in dieser Spalte NIEMAND kommt — `null` = er ist
  * angeboten und nicht gesperrt. Der Vorfilter vor `waehlen()` (E12): `bild()`
@@ -826,7 +881,9 @@ export function standGrund(daten: VerteilenDaten, spalte: string, standId: strin
     // dort in der App umgesetzt (§12.6, Nicht-Umfang).
     if (spalte === JAGDWEIT) return `${standName}: Ad-hoc-Sitz — jagdweit nur in der App umzusetzen`
     const t = daten.treiben.find((d) => d.id === spalte)
-    return `${standName} gehört nicht zur Standmenge von ${t?.name ?? 'diesem Treiben'}`
+    const text = `${standName} gehört nicht zur Standmenge von ${t?.name ?? 'diesem Treiben'}`
+    // Improvisierte Stände kennt der Treiben-Editor nicht.
+    return daten.objekte.some((o) => o.id === standId) ? text : `${text}, aufnehmen geht nur in der App`
   }
   if (a.sperre === 'gesperrt') return `${a.name}: ${angebotAus({ ...a, aktuell: false }, daten)}`
   return null
