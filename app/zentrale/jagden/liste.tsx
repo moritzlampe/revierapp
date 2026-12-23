@@ -19,6 +19,7 @@ import {
   nachJagdjahr,
   namensvorschlag,
   pruefeJagdEntwurf,
+  terminFehler,
   sortiere,
   alsTerminwert,
   datumTeil,
@@ -28,6 +29,7 @@ import {
   zeitTeil,
   STANDARD_BEGINN,
   STANDARD_ENDE,
+  wiederanlauf,
   vorbereitbar,
   zeitraumText,
   VORBEREITBARE_STATUS,
@@ -165,9 +167,11 @@ export default function Liste({
     entwurf: JagdEntwurf,
     zielRevier: string,
     schonAngelegt: AngelegteJagd,
+    gestarteterName: string | null,
   ) => {
     const client = createClient()
-    const name = entwurf.name.trim()
+    // Eine schon gestartete Jagd behält ihren gespeicherten Namen, auch im Chat.
+    const name = gestarteterName ?? entwurf.name.trim()
 
     // Die fünf Felder, die der Nutzer bestimmt. Nur die Drückjagd ist laut —
     // zeichengleich zu `buildHuntInsert` der App. **Die liegt im ANDEREN Repo**
@@ -210,7 +214,7 @@ export default function Liste({
           .select('id')
       )
       schonAngelegt.current = jagd.id
-    } else {
+    } else if (gestarteterName === null) {
       /**
        * **Der zweite Versuch schreibt die Eingaben nach, statt sie zu
        * verwerfen** (Schlusslesung 03.08.2026).
@@ -358,6 +362,7 @@ export default function Liste({
         aufAbbrechen={() => setAnlegen(false)}
         revierId={revierId}
         reviere={reviere}
+        eigeneId={eigeneId}
       />
     )
   }
@@ -632,17 +637,22 @@ function Anlegen({
   aufAbbrechen,
   revierId,
   reviere,
+  eigeneId,
 }: {
   aufSichern: (
     entwurf: JagdEntwurf,
     zielRevier: string,
     schonAngelegt: AngelegteJagd,
+    /** Gespeicherter Name, wenn die angefangene Jagd nicht mehr geplant ist. */
+    gestarteterName: string | null,
   ) => Promise<string | null>
   /** Schließt das Formular. Das Aufräumen erledigt der Aufgerufene vorher. */
   aufAbbrechen: () => void
   /** Voreingestelltes Revier: das der aktuellen Ansicht. */
   revierId: string
   reviere: { id: string; name: string }[]
+  /** Nur unter diesem Konto heißt „0 Zeilen" wirklich „gibt es nicht mehr". */
+  eigeneId: string
 }) {
   const [entwurf, setEntwurf] = useState<JagdEntwurf>({
     name: '',
@@ -729,13 +739,13 @@ function Anlegen({
        * wird deshalb zum reinen „Schließen", sobald das Verwerfen einmal
        * gescheitert ist.
        *
-       * Der Hinweis nennt seither nur noch das Nachprüfbare: dass die Jagd
-       * steht. „‚Anlegen' führt sie zu Ende" wäre in genau diesem Fall falsch
-       * gewesen — das UPDATE trifft dann ebenfalls 0 Zeilen.
+       * Der Hinweis verweist auf „Anlegen": seit CP-142 trägt es den Nutzer
+       * auch in eine schon gestartete Jagd ein, statt am UPDATE zu scheitern.
        */
       setFehler(
         (err instanceof Error ? err.message : 'Unbekannter Fehler.') +
-          ' Die angefangene Jagd steht noch und erscheint in der Liste.'
+          ' Ob die angefangene Jagd noch steht, ist nicht bestätigt. ' +
+          '„Anlegen" sieht nach und trägt dich dann als Jagdleiter ein.'
       )
       setVerwerfenGescheitert(true)
       inArbeit.current = false
@@ -750,7 +760,63 @@ function Anlegen({
     // Der Vorschlag greift erst hier, damit das Feld sichtbar leer bleiben darf.
     const mitName = { ...entwurf, name: entwurf.name.trim() || namensvorschlag(entwurf.termin) }
 
-    const problem = halbGetippt(e.currentTarget.elements) ?? pruefeJagdEntwurf(mitName)
+    // Vor dem ersten `await`: danach ist `e.currentTarget` leer.
+    const halb = halbGetippt(e.currentTarget.elements)
+
+    /*
+     * **Steht die Jagd schon, entscheidet zuerst ihr Status** (CP-142). Der
+     * Server kann sie seit dem ersten Versuch gestartet haben (176). Ihr Termin
+     * ist dann vergangen, die Prüfung unten hielte den Nutzer also genau von dem
+     * Klick ab, der ihn noch einträgt. Gestartet heißt: Jagd nicht anfassen, nur
+     * Teilnahme und Chat nachholen.
+     */
+    let gestarteterName: string | null = null
+    if (schonAngelegt.current) {
+      inArbeit.current = true
+      setLaeuft(true)
+      setFehler(null)
+      let data: { name: string | null; status: string | null } | null = null
+      let weg = false
+      try {
+        const client = createClient()
+        const antwort = await client
+          .from('hunts')
+          .select('name, status')
+          .eq('id', schonAngelegt.current)
+          .maybeSingle()
+        data = antwort.error ? null : antwort.data
+        // Abgemeldet oder unter anderem Konto liefert RLS ebenfalls 0 Zeilen ohne
+        // Fehler. Das ist „nicht lesbar", nicht „weg": die Kennung zu verwerfen
+        // ließe die Jagd verwaisen.
+        weg = !antwort.error && !data && (await client.auth.getSession()).data.session?.user.id === eigeneId
+      } catch {
+        // Bleibt „nicht lesbar" und hält unten an.
+      }
+      inArbeit.current = false
+      setLaeuft(false)
+      // Gelesen und nicht da: ein Verwerfen kam an, nur seine Antwort nicht.
+      // Der nächste Klick legt dann wieder neu an.
+      if (weg) {
+        schonAngelegt.current = null
+        setRevierFest(false)
+        setVerwerfenGescheitert(false)
+        setFehler('Die angefangene Jagd gibt es nicht mehr. „Anlegen" legt eine neue an.')
+        return
+      }
+      const weiter = wiederanlauf(data)
+      if (weiter === 'anhalten' || !data) {
+        setFehler(
+          'Der Stand der angefangenen Jagd ließ sich nicht lesen. Es wurde nichts geändert. Bitte noch einmal versuchen.'
+        )
+        return
+      }
+      if (weiter === 'nachholen') gestarteterName = data.name ?? mitName.name
+    }
+
+    const problem =
+      gestarteterName !== null
+        ? null
+        : (halb ?? pruefeJagdEntwurf(mitName) ?? terminFehler(mitName, null, new Date()))
     if (problem) {
       setFehler(problem)
       return
@@ -779,7 +845,7 @@ function Anlegen({
     setLaeuft(true)
     setFehler(null)
     try {
-      await aufSichern(mitName, zielRevier, schonAngelegt)
+      await aufSichern(mitName, zielRevier, schonAngelegt, gestarteterName)
       // Kein `setLaeuft(false)` im Erfolgsfall: der Aufrufer navigiert weg, und
       // ein wieder freigegebener Knopf wäre eine Einladung zum zweiten Anlegen.
       // Ein fehlender Chat ist kein Fehlschlag des Anlegens — er reist als

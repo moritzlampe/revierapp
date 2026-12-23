@@ -424,6 +424,7 @@ export default async function RevierPage({
         <RevierArbeitsbereich
           key={revier.id}
           revierId={revier.id}
+          eigeneId={user.id}
           grenze={grenze}
           punkte={punkte}
           waehlbareIds={punkte.filter((p) => istStand(p.typ)).map((p) => p.id)}

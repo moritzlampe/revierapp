@@ -169,6 +169,23 @@ export function vorbereitbar(status: string | null): boolean {
   return VORBEREITBARE_STATUS.includes(status as (typeof VORBEREITBARE_STATUS)[number])
 }
 
+/**
+ * Wie geht „Anlegen" weiter, wenn die Jagd aus dem ersten Versuch schon steht
+ * (CP-142)? `jagd` ist die frisch gelesene Zeile, `null` wenn nicht lesbar.
+ *
+ * - `planen`: noch geplant, Eingaben prüfen und nachschreiben.
+ * - `nachholen`: gestartet oder beendet, nur noch Teilnahme und Chat.
+ * - `anhalten`: Stand unbekannt, nichts schreiben. **Ein leerer oder fremder
+ *   Status gehört hierher**: „nicht vorbereitbar" heißt nicht „gestartet".
+ */
+export function wiederanlauf(
+  jagd: { status: string | null } | null,
+): 'planen' | 'nachholen' | 'anhalten' {
+  if (!jagd) return 'anhalten'
+  if (vorbereitbar(jagd.status)) return 'planen'
+  return laeuft(jagd.status) || beendet(jagd.status) ? 'nachholen' : 'anhalten'
+}
+
 // ---------------------------------------------------------------------------
 // Termin
 // ---------------------------------------------------------------------------
@@ -1040,6 +1057,46 @@ export function pruefeJagdEntwurf(e: JagdEntwurf): string | null {
   // Seiten kommen über `alsEingabewert` aus derselben Berliner Rechnung.
   if (datumTeil(alsEingabewert(bis)) > tagPlus(datumTeil(alsEingabewert(von)), MAX_JAGD_TAGE))
     return `Eine Jagd dauert höchstens ${MAX_JAGD_TAGE} Tage. Für längere Zeiträume plane mehrere Jagden.`
+  return null
+}
+
+/**
+ * Liegt ein NEUER Beginn oder ein NEUES Ende in der Vergangenheit? Meldung oder
+ * `null`. Gehört hinter `pruefeJagdEntwurf`, das Form und Reihenfolge prüft
+ * (CP-142).
+ *
+ * **Warum:** seit Migration 176 startet der Server jede geplante Jagd zu ihrem
+ * Termin. Ein Tippfehler im Datum schaltete sie binnen einer Minute live.
+ *
+ * **Unverändertes bleibt speicherbar**, sonst ließe sich eine Jagd mit altem
+ * Termin nicht mehr umbenennen. Verglichen wie in `jagdAenderungen`, im
+ * Eingabeformat. Gerechnet wird mit dem gespeicherten Zeitpunkt, nicht mit dem
+ * Minutenfeld: das kennt weder Sekunden noch die doppelte Stunde im Herbst.
+ *
+ * **Leeres Ende:** Migration 107 setzt das Ende des Berliner Jagdtags. Das ist
+ * genau dann vorbei, wenn der Tag des Beginns vor heute liegt; die Rechnung
+ * selbst steht bewusst nicht noch einmal hier.
+ *
+ * `alt` ist die geladene Jagd, beim Anlegen `null`.
+ */
+export function terminFehler(
+  e: JagdEntwurf,
+  alt: Pick<Jagd, 'scheduled_for' | 'scheduled_until'> | null,
+  jetzt: Date,
+): string | null {
+  const beginnNeu = !alt || alsEingabewert(alt.scheduled_for) !== e.termin
+  const endeNeu = !alt || alsEingabewert(alt.scheduled_until) !== e.bis
+  const von = Date.parse((beginnNeu ? alsZeitstempel(e.termin) : alt.scheduled_for) ?? '')
+  const bis = Date.parse((endeNeu ? alsZeitstempel(e.bis) : alt.scheduled_until) ?? '')
+
+  if (beginnNeu && von <= jetzt.getTime()) return 'Der Beginn muss in der Zukunft liegen.'
+  if (!e.bis) {
+    return endeNeu && datumTeil(e.termin) < datumTeil(alsEingabewert(jetzt.toISOString()))
+      ? 'Der Beginn liegt an einem früheren Tag. Bitte ein Ende in der Zukunft angeben.'
+      : null
+  }
+  if (endeNeu && bis <= jetzt.getTime()) return 'Das Ende muss in der Zukunft liegen.'
+  if ((beginnNeu || endeNeu) && bis <= von) return 'Das Ende muss nach dem Beginn liegen.'
   return null
 }
 

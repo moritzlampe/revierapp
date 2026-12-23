@@ -31,6 +31,7 @@ import {
   laeuft,
   namensvorschlag,
   pruefeJagdEntwurf,
+  terminFehler,
   rolle,
   gastZustand,
   rolleBeimEinladen,
@@ -620,6 +621,7 @@ export default function Detail({
       {schreibbar && revierId ? (
         <TreibenBereich
           jagdId={jagd.id}
+          revierId={revierId}
           treiben={treiben}
           punkte={punkte}
           gruppen={standgruppen}
@@ -669,7 +671,10 @@ function JagdFormular({
     e.preventDefault()
     if (inArbeit.current) return
 
-    const problem = halbGetippt(e.currentTarget.elements) ?? pruefeJagdEntwurf(entwurf)
+    const problem =
+      halbGetippt(e.currentTarget.elements) ??
+      pruefeJagdEntwurf(entwurf) ??
+      terminFehler(entwurf, jagd, new Date())
     if (problem) {
       setFehler(problem)
       return

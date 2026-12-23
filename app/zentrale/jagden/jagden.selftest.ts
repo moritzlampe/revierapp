@@ -37,6 +37,8 @@ import {
   STANDARD_BEGINN,
   STANDARD_ENDE,
   pruefeJagdEntwurf,
+  terminFehler,
+  wiederanlauf,
   rolle,
   gruppiereTeilnehmer,
   sortiere,
@@ -770,6 +772,82 @@ assert.match(
   pruefeJagdEntwurf(entwurf({ termin: '2026-10-18T08:00', bis: '2026-11-02T08:00' })) ?? '',
   /14 Tage/,
 )
+
+// --- Wiederanlauf nach halbem Anlegen (CP-142) --------------------------------
+for (const s of ['draft', 'scheduled']) assert.equal(wiederanlauf({ status: s }), 'planen')
+for (const s of ['active', 'completed', 'auto_completed']) assert.equal(wiederanlauf({ status: s }), 'nachholen')
+assert.equal(wiederanlauf(null), 'anhalten') // nicht lesbar
+for (const s of [null, '', 'archiviert']) assert.equal(wiederanlauf({ status: s }), 'anhalten')
+
+// --- Termine in der Vergangenheit (CP-142) ----------------------------------
+{
+  // Fr 08.01.2027, 21:00 Berlin (Winterzeit).
+  const jetzt = new Date('2027-01-08T20:00:00Z')
+  // Gespeicherter Zeitpunkt statt Minutenfeld (Fremdpruefung 23.12.2026): das erste
+  // 02:30 der doppelten Stunde liest sich im Feld wie das zweite, und 107 schreibt Sekunden.
+  {
+    const vorher = new Date('2026-10-01T08:00:00Z')
+    const herbst = { scheduled_for: '2026-10-24T22:00:00Z', scheduled_until: '2026-10-25T00:30:00Z' }
+    assert.match(
+      terminFehler(entwurf({ termin: '2026-10-25T02:15', bis: alsEingabewert(herbst.scheduled_until) }), herbst, vorher) ?? '',
+      /nach dem Beginn/,
+    )
+    const tagesende = { scheduled_for: '2026-10-10T06:00:00Z', scheduled_until: '2026-10-10T21:59:59.999+00:00' }
+    assert.equal(
+      terminFehler(entwurf({ termin: '2026-10-10T23:59', bis: alsEingabewert(tagesende.scheduled_until) }), tagesende, vorher),
+      null,
+    )
+  }
+  const neu = (termin: string, bis = '') => terminFehler(entwurf({ termin, bis }), null, jetzt)
+
+  // Anlegen
+  assert.match(neu('2027-01-07T07:00') ?? '', /Beginn muss in der Zukunft/)
+  assert.match(neu('2027-01-08T21:00') ?? '', /Beginn muss in der Zukunft/) // genau jetzt
+  assert.equal(neu('2027-01-08T21:01'), null)
+  assert.equal(neu('2027-01-09T07:00', '2027-01-09T20:00'), null)
+  assert.match(neu('2027-01-09T07:00', '2027-01-09T07:00') ?? '', /nach dem Beginn/)
+
+  // Bearbeiten. `alt` in der Form, die PostgREST liefert.
+  const bearbeite = (von: string, ende: string | null, termin: string, bis: string) =>
+    terminFehler(entwurf({ termin, bis }), { scheduled_for: von, scheduled_until: ende }, jetzt)
+  const gestern = '2027-01-07T06:00:00.698+00:00' // 07:00 Berlin, mit Millisekunde
+  const heute = '2027-01-08T06:00:00+00:00'
+  const gesternEnde = '2027-01-07T22:59:59.999999+00:00' // so schreibt es 107
+
+  // Nichts am Termin geändert: umbenennen geht, auch mit altem Termin.
+  assert.equal(bearbeite(gestern, gesternEnde, '2027-01-07T07:00', '2027-01-07T23:59'), null)
+  assert.equal(bearbeite(gestern, null, '2027-01-07T07:00', ''), null)
+  // Altbestand mit Ende gleich Beginn bleibt umbenennbar.
+  assert.equal(bearbeite(gestern, gestern, '2027-01-07T07:00', '2027-01-07T07:00'), null)
+  // Alter Beginn auf einen anderen vergangenen.
+  assert.match(bearbeite(gestern, null, '2027-01-06T07:00', '') ?? '', /Beginn muss in der Zukunft/)
+  // Beginn unverändert, Ende auf vergangen bzw. auf morgen.
+  assert.match(
+    bearbeite(heute, '2027-01-08T22:59:00+00:00', '2027-01-08T07:00', '2027-01-08T20:00') ?? '',
+    /Ende muss in der Zukunft/,
+  )
+  assert.equal(bearbeite(gestern, gesternEnde, '2027-01-07T07:00', '2027-01-09T20:00'), null)
+  // Ende geleert: 107 setzt das Tagesende des Beginns, gestern ist das vorbei.
+  assert.match(bearbeite(gestern, gesternEnde, '2027-01-07T07:00', '') ?? '', /früheren Tag/)
+  assert.equal(bearbeite(heute, '2027-01-08T22:59:00+00:00', '2027-01-08T07:00', ''), null)
+  // Nur der Beginn geändert, das alte Ende liegt nun davor oder gleich.
+  assert.match(
+    bearbeite(heute, '2027-01-08T22:00:00+00:00', '2027-01-08T23:00', '2027-01-08T23:00') ?? '',
+    /nach dem Beginn/,
+  )
+
+  // Mitternacht zählt in Berlin, nicht in UTC: 00:30 Berlin ist UTC noch gestern.
+  const leeren = (von: string, termin: string, uhr: string) =>
+    terminFehler(
+      entwurf({ termin, bis: '' }),
+      { scheduled_for: von, scheduled_until: '2027-12-31T00:00:00+00:00' },
+      new Date(uhr),
+    )
+  assert.match(leeren('2027-01-08T06:00:00Z', '2027-01-08T07:00', '2027-01-08T23:30:00Z') ?? '', /früheren Tag/)
+  assert.equal(leeren('2027-01-08T06:00:00Z', '2027-01-08T07:00', '2027-01-08T22:30:00Z'), null)
+  assert.match(leeren('2027-07-08T05:00:00Z', '2027-07-08T07:00', '2027-07-08T22:30:00Z') ?? '', /früheren Tag/)
+  assert.equal(leeren('2027-07-08T05:00:00Z', '2027-07-08T07:00', '2027-07-08T21:30:00Z'), null)
+}
 
 // --- Datum und Uhrzeit als zwei Felder --------------------------------------
 

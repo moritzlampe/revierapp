@@ -146,7 +146,7 @@ export interface GruppenAnschluss {
    * „umbenennen und Stände zugleich" gar nicht ausdrückbar ist — dieselbe
    * Überlegung wie bei `modus` im Arbeitsbereich.
    */
-  modus: 'ansehen' | 'staende' | 'name'
+  modus: 'ansehen' | 'staende' | 'name' | 'uebernehmen'
   busy: boolean
   entwurfName: string
   zaehler: { gewaehlt: number; legen: number; entfernen: number }
@@ -1499,6 +1499,9 @@ export default function Revierkarte({
                 </>
               )}
             </>
+          ) : gruppen.modus === 'uebernehmen' ? (
+            // Speichern und Abbrechen stehen unter dem Formular in der Spalte.
+            <span className="zentrale-karte-zaehler">Aus früherer Jagd übernehmen</span>
           ) : (
             <>
               {/* Der Zähler sagt, was der nächste Klick auf „Speichern" tun wird;

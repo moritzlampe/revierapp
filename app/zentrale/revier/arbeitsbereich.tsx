@@ -59,6 +59,7 @@ import type { Punkt } from '../revierkarte-map'
  */
 export default function RevierArbeitsbereich({
   revierId,
+  eigeneId,
   grenze,
   punkte,
   waehlbareIds,
@@ -66,6 +67,8 @@ export default function RevierArbeitsbereich({
   gruppen,
 }: {
   revierId: string
+  /** Für „Aus früherer Jagd“: nur selbst geleitete Jagden stehen zur Wahl. */
+  eigeneId: string
   grenze: [number, number][][] | null
   /** ALLE Kartenobjekte des Reviers — die Karte zeichnet jeden Typ. */
   punkte: Punkt[]
@@ -109,7 +112,7 @@ export default function RevierArbeitsbereich({
    * Speicherbedingung. Getrennt tut jeder Modus genau eine Sache, und
    * `speicherbar` hat je Modus genau eine Bedeutung.
    */
-  const [modus, setModus] = useState<'ansehen' | 'staende' | 'name'>('ansehen')
+  const [modus, setModus] = useState<'ansehen' | 'staende' | 'name' | 'uebernehmen'>('ansehen')
 
   /**
    * Der Modus als Ref, damit der Effekt unten ihn LESEN kann, ohne auf ihn zu
@@ -206,7 +209,8 @@ export default function RevierArbeitsbereich({
    * und `benennt` prüfen `aktiv !== null` ohnehin schon, nur der rohe Wert
    * wanderte ungefiltert nach unten.
    */
-  const modusGezeigt = aktiv === null ? 'ansehen' : modus
+  // `uebernehmen` braucht als einziger Modus keine angewählte Gruppe.
+  const modusGezeigt = aktiv === null && modus !== 'uebernehmen' ? 'ansehen' : modus
   const diff =
     waehltStaende && entwurf
       ? gruppenDiff(aktiv.staende, entwurf, sichtbar)
@@ -274,6 +278,11 @@ export default function RevierArbeitsbereich({
     // gemacht, weil nur die halbe Trennung gezogen war.
     setEntwurf(markierungAus(aktiv.staende, waehlbar))
     setFehler(null)
+  }
+
+  function ausJagdOeffnen() {
+    zeige(null)
+    setModus('uebernehmen')
   }
 
   function umbenennen() {
@@ -563,6 +572,10 @@ export default function RevierArbeitsbereich({
             spalte: (ausgeklappt) => (
               <StandgruppenSpalte
                 revierId={revierId}
+                eigeneId={eigeneId}
+                waehlbareIds={waehlbareIds}
+                uebernimmt={modusGezeigt === 'uebernehmen'}
+                aufUebernehmen={ausJagdOeffnen}
                 gruppen={gruppen}
                 punkte={punkte}
                 sichtbareIds={sichtbareIds}

@@ -1,9 +1,11 @@
 'use client'
 
+import { useEffect, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { schreibe } from '../schreiben'
 import { sichtbarerName } from '../namen'
 import { vergeben, type Standgruppe } from './standgruppen'
+import AusJagd from './aus-jagd'
 import type { Punkt } from '../revierkarte-map'
 
 /**
@@ -41,6 +43,10 @@ import type { Punkt } from '../revierkarte-map'
  */
 export default function StandgruppenSpalte({
   revierId,
+  eigeneId,
+  waehlbareIds,
+  uebernimmt,
+  aufUebernehmen,
   gruppen,
   punkte,
   sichtbareIds,
@@ -55,6 +61,11 @@ export default function StandgruppenSpalte({
   aufNeu,
 }: {
   revierId: string
+  eigeneId: string
+  waehlbareIds: string[]
+  /** Modus „Aus früherer Jagd“: das Formular steht an der Stelle der Liste. */
+  uebernimmt: boolean
+  aufUebernehmen: () => void
   gruppen: Standgruppe[]
   /** Für die Namen der eingerückten Stände. Alle Objekte, nicht nur Standtypen. */
   punkte: Punkt[]
@@ -125,6 +136,14 @@ export default function StandgruppenSpalte({
   // Reiterleiste; hier steht er, weil die Zeilen keine Reiter sind.
   const gesperrt = busy || bearbeitet
 
+  // Nach „Aus früherer Jagd" steht der Fokus wieder auf dem Knopf, der hinführte.
+  const ausJagdKnopf = useRef<HTMLButtonElement>(null)
+  const uebernahm = useRef(uebernimmt)
+  useEffect(() => {
+    if (uebernahm.current && !uebernimmt) ausJagdKnopf.current?.focus()
+    uebernahm.current = uebernimmt
+  }, [uebernimmt])
+
   const sichtbar = new Set(sichtbareIds)
   const neuName = sichtbarerName(neu)
   const neuVergeben = vergeben(gruppen, neuName)
@@ -167,7 +186,17 @@ export default function StandgruppenSpalte({
         </h3>
       </div>
 
-      {gruppen.length === 0 ? (
+      {uebernimmt ? (
+        <AusJagd
+          revierId={revierId}
+          eigeneId={eigeneId}
+          gruppen={gruppen}
+          waehlbareIds={waehlbareIds}
+          busy={busy}
+          fuehreAus={fuehreAus}
+          aufSchliessen={() => aufAnsehen(null)}
+        />
+      ) : gruppen.length === 0 ? (
         <p className="zentrale-leer">Noch keine Standgruppe angelegt.</p>
       ) : (
         <ul className="revier-gruppen-liste" role="list">
@@ -259,6 +288,7 @@ export default function StandgruppenSpalte({
         </ul>
       )}
 
+      {!uebernimmt && (
       <div className="revier-gruppen-neu">
         <label className="revier-gruppen-feld">
           <span>Neue Standgruppe</span>
@@ -281,8 +311,18 @@ export default function StandgruppenSpalte({
         >
           Anlegen
         </button>
+        <button
+          type="button"
+          className="zentrale-abbrechen"
+          ref={ausJagdKnopf}
+          onClick={aufUebernehmen}
+          disabled={gesperrt}
+        >
+          Aus früherer Jagd
+        </button>
       </div>
-      {neuVergeben && (
+      )}
+      {neuVergeben && !uebernimmt && (
         <p className="zentrale-sub" role="status">
           In diesem Revier gibt es schon eine Gruppe mit diesem Namen.
         </p>

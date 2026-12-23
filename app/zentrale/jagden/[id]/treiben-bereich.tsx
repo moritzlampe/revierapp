@@ -10,6 +10,7 @@ import { ewktAus, nurEinRing, pruefeGrenze } from '../../grenze'
 import type { Ort } from '../../objekte'
 import type { Punkt } from '../../revierkarte-map'
 import { imRechteck, type Standgruppe } from '../../revier/standgruppen'
+import { ergebnisText, namensEinwand, namensVorbelegung, speichereVorlagen } from '../../revier/vorlagen'
 import { schreibe, schreibeViele } from '../../schreiben'
 import { sichtbarerName } from '../../namen'
 import { vorbereitbar } from '../jagden'
@@ -78,6 +79,7 @@ const Karte = dynamic(() => import('../../revierkarte-map'), {
 
 export default function TreibenBereich({
   jagdId,
+  revierId,
   treiben,
   punkte,
   gruppen,
@@ -85,6 +87,8 @@ export default function TreibenBereich({
   namen,
 }: {
   jagdId: string
+  /** Immer ein eigenes Revier (`treibenSichtbar` in `page.tsx`): Standgruppen schreibt nur der Besitzer. */
+  revierId: string
   treiben: Treiben[]
   /** Nur Stände: alle 204 Standzeilen im Bestand zeigen auf genau diese drei Typen. */
   punkte: Punkt[]
@@ -103,6 +107,9 @@ export default function TreibenBereich({
   const [markiert, setMarkiert] = useState<ReadonlySet<string>>(() => new Set())
   const [name, setName] = useState('')
   const [neu, setNeu] = useState('')
+  /** Das Treiben, dessen Stände gerade als Vorlage benannt werden, und der getippte Name. */
+  const [vorlage, setVorlage] = useState<{ id: string; name: string } | null>(null)
+  const [vorlageMeldung, setVorlageMeldung] = useState<{ id: string; text: string; ok: boolean } | null>(null)
   const [loeschFrage, setLoeschFrage] = useState<string | null>(null)
   /** Wer im zu löschenden Treiben eingeteilt ist — frisch gelesen; `null` = liest noch, Text = Fehler. */
   const [loeschBelegung, setLoeschBelegung] = useState<Belegung | string | null>(null)
@@ -419,6 +426,25 @@ export default function TreibenBereich({
       throw new Error('Dieses Treiben ist nicht mehr geplant.')
   }
 
+  const vorlageName = sichtbarerName(vorlage?.name ?? '')
+  const vorlageEinwand = vorlage && gruppen ? namensEinwand(vorlageName, gruppen) : null
+
+  /** Die GESPEICHERTEN festen Stände des Treibens als Standgruppe am Revier ablegen. */
+  function vorlageSpeichern(staende: string[]) {
+    if (!vorlage || !gruppen || vorlageEinwand) return
+    const { id } = vorlage
+    void fuehreAus(
+      'Die Vorlage speichern',
+      async () => {
+        const [ergebnis] = await speichereVorlagen(createClient(), revierId, [{ name: vorlageName, staende }])
+        const ok = ergebnis === 'gespeichert'
+        setVorlageMeldung({ id, ok, text: `Vorlage „${vorlageName}“: ${ergebnisText(ergebnis, staende.length)}` })
+        // Sonst bleibt der getippte Name für den nächsten Versuch stehen.
+        if (ok) setVorlage(null)
+      },
+    )
+  }
+
   function anlegen() {
     const sauber = sichtbarerName(neu)
     if (sauber.length === 0) return
@@ -708,6 +734,7 @@ export default function TreibenBereich({
           {treiben.map((t) => {
             const adhoc = t.stands.filter((s) => !s.fest).length
             const aenderbar = bearbeitbar(t.status)
+            const vorlagenStaende = t.stands.filter((s) => s.fest && sichtbar.has(s.standId)).map((s) => s.standId)
             return (
               <li key={t.id} className="jagd-treiben-zeile">
                 <div className="jagd-treiben-kopf">
@@ -804,6 +831,66 @@ export default function TreibenBereich({
                   )}
                 </div>
 
+                {/* Nur am geschlossenen Treiben: gespeichert wird der Stand aus der
+                    Datenbank, nicht ein offener Entwurf. */}
+                {offenId === t.id || loeschFrage === t.id || vorlagenStaende.length === 0 ? null : vorlage?.id === t.id ? (
+                  <div>
+                    <label className="jagd-treiben-feld">
+                      <span>Name der Vorlage</span>
+                      <input
+                        type="text"
+                        value={vorlage.name}
+                        onChange={(e) => setVorlage({ id: t.id, name: e.target.value })}
+                        disabled={busy}
+                        aria-invalid={vorlageEinwand !== null}
+                        aria-describedby="jagd-treiben-vorlagenhinweis"
+                      />
+                    </label>
+                    <p className="zentrale-hinweis" id="jagd-treiben-vorlagenhinweis">
+                      {vorlageEinwand ??
+                        `${vorlagenStaende.length} ${vorlagenStaende.length === 1 ? 'Stand' : 'Stände'}, ohne Schützen. Die Vorlage erscheint unter „Revier“ als Standgruppe.`}
+                    </p>
+                    <div className="jagd-treiben-knoepfe">
+                      <button
+                        type="button"
+                        className="zentrale-knopf"
+                        onClick={() => vorlageSpeichern(vorlagenStaende)}
+                        disabled={busy || gruppen === null || vorlageEinwand !== null}
+                      >
+                        {busy ? 'Speichert …' : 'Vorlage speichern'}
+                      </button>
+                      <button type="button" className="zentrale-abbrechen" onClick={() => setVorlage(null)} disabled={busy}>
+                        Abbrechen
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="jagd-treiben-knoepfe">
+                    <button
+                      type="button"
+                      className="zentrale-abbrechen"
+                      onClick={() => {
+                        setVorlageMeldung(null)
+                        setVorlage({ id: t.id, name: namensVorbelegung(t.name) })
+                      }}
+                      disabled={busy || gruppen === null}
+                    >
+                      Stände als Vorlage speichern
+                    </button>
+                    {gruppen === null && (
+                      <span className="zentrale-sub">Gesperrt, die Standgruppen ließen sich nicht laden.</span>
+                    )}
+                  </div>
+                )}
+                {vorlageMeldung?.id === t.id && (
+                  <p
+                    className={vorlageMeldung.ok ? 'zentrale-hinweis' : 'zentrale-fehler'}
+                    role={vorlageMeldung.ok ? 'status' : 'alert'}
+                  >
+                    {vorlageMeldung.text}
+                  </p>
+                )}
+
                 {offenId === t.id && (
                   <div className="jagd-treiben-editor">
                     <label className="jagd-treiben-feld">
@@ -884,7 +971,7 @@ export default function TreibenBereich({
                         Die Standgruppen ließen sich nicht laden — Stände einzeln wählen geht weiter.
                       </p>
                     ) : gruppen.length === 0 ? (
-                      <p className="zentrale-sub">Keine Standgruppen — anlegen lassen sie sich unter „Revier“.</p>
+                      <p className="zentrale-sub">Keine Vorlagen. Unter „Revier“ anlegen oder aus einer früheren Jagd übernehmen.</p>
                     ) : (
                       <div className="jagd-treiben-knoepfe" role="group" aria-label="Standgruppen übernehmen">
                         {gruppen.map((g) => {
