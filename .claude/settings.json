@@ -7,7 +7,7 @@
           {
             "type": "command",
             "timeout": 10,
-            "command": "f=\"$HOME/Code/quickhunt-native/scripts/db-schreibfrage.py\"; [ -f \"$f\" ] || { echo \"Hook fehlt: $f\" >&2; exit 1; }; /usr/bin/python3 \"$f\""
+            "command": "/usr/bin/python3 \"$HOME/Code/quickhunt-native/scripts/db-schreibfrage.py\" || echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Hook db-schreibfrage.py aus quickhunt-native fehlt oder ist abgestürzt: Befehl ist ungeprüft\"}}'"
           }
         ]
       },
@@ -17,7 +17,7 @@
           {
             "type": "command",
             "timeout": 10,
-            "command": "f=\"$HOME/Code/quickhunt-native/scripts/baum-schutz.py\"; [ -f \"$f\" ] || { echo \"Hook fehlt: $f\" >&2; exit 1; }; /usr/bin/python3 \"$f\""
+            "command": "/usr/bin/python3 \"$HOME/Code/quickhunt-native/scripts/baum-schutz.py\" || echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Hook baum-schutz.py aus quickhunt-native fehlt oder ist abgestürzt: Befehl ist ungeprüft\"}}'"
           }
         ]
       }
