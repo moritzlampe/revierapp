@@ -27,6 +27,8 @@ import {
   personGrund,
   standGrund,
   standLabels,
+  standprobleme,
+  sperreUngewiss,
   toDriveStand,
   umsetzFehler,
   UmsetzenUnbestaetigt,
@@ -757,4 +759,48 @@ assert.equal(zuweisbar({ status: 'invited', entfernt_am: null }), true)
   assert.equal(planwechsel([a], []), 'Danach gilt in der App „Jagdweit“.')
   assert.equal(planwechsel([a, b], [a, b, c]), null)
   assert.equal(planwechsel([d('x', 'completed')], [d('x', 'completed'), a]), null)
+}
+
+// --- Eingeteilt auf geloeschtem oder gesperrtem Stand (S-1) ---
+{
+  const kurz = (d: VerteilenDaten) =>
+    standprobleme(baueMatrix(d)).map((p) => [p.spalte, ...p.personen.map((x) => `${x.name}: ${x.grund}`)])
+  const gesperrt = (...ids: string[]) =>
+    new Map(ids.map((id) => [id, { status: 'gesperrt', checked_at: '2027-01-01', pruefer: null }] as const))
+  const ohne = (...ids: string[]) => basis().objekte.filter((o) => !ids.includes(o.id))
+  const WEG = 'Stand gelöscht oder nicht mehr verfügbar'
+
+  assert.deepEqual(kurz(basis()), [], 'niemand betroffen: keine Zeile')
+  assert.equal(sperreUngewiss(baueMatrix(basis())), false)
+
+  // K1: Anna jagdweit, Bernd in Treiben 1. Annas geerbter Stand steht nur unter Jagdweit.
+  assert.deepEqual(kurz({ ...basis(), objekte: ohne('K1') }), [['Jagdweit', `Anna: ${WEG}`], ['Treiben 1', `Bernd: ${WEG}`]])
+  assert.deepEqual(kurz({ ...basis(), pruefung: gesperrt('K1') }), [['Jagdweit', 'Anna: K1 gesperrt'], ['Treiben 1', 'Bernd: K1 gesperrt']])
+  assert.deepEqual(kurz({ ...basis(), pruefung: gesperrt('K2') }), [['Jagdweit', 'Bernd: K2 gesperrt']], 'nur jagdweit')
+  assert.deepEqual(kurz({ ...basis(), pruefung: gesperrt('K3', 'K4') }), [], 'gesperrt, aber niemand eingeteilt')
+
+  // Früher hart gelöscht: die Sitzzeile bleibt ohne `seat_id` stehen (054).
+  const leer = { ...basis(), sitze: basis().sitze.map((s) => (s.id === 'sA' ? { ...s, seat_id: null, map_objects: null } : s)) }
+  assert.deepEqual(kurz(leer), [['Jagdweit', `Anna: ${WEG}`]])
+  assert.deepEqual(standprobleme(baueMatrix(leer)).map((p) => [p.schluessel, p.personen[0].teilnahmeId]), [[JAGDWEIT, 'pA']])
+
+  // Prüfstand nicht ladbar: keine Entwarnung, und Gelöschtes wird trotzdem gemeldet.
+  const blind = { ...basis(), pruefung: null }
+  assert.deepEqual([kurz(blind), sperreUngewiss(baueMatrix(blind))], [[], true])
+  assert.deepEqual(kurz({ ...blind, objekte: ohne('K2') }), [['Jagdweit', `Bernd: ${WEG}`]])
+  assert.equal(sperreUngewiss(baueMatrix({ ...blind, sitze: [], treiben: [] })), false, 'niemand eingeteilt: nichts ungewiss')
+
+  // Nur Gelöschtes: das steht schon in der Warnung, ungewiss ist daran nichts.
+  assert.equal(sperreUngewiss(baueMatrix({ ...blind, objekte: [] })), false)
+
+  // Laufendes Treiben zählt; Ausgeschiedene stehen in ihrem eigenen Block.
+  const mit = (status: string) => ({ ...basis(), sitze: [], treiben: basis().treiben.map((t) => ({ ...t, status })), pruefung: gesperrt('K1') })
+  assert.deepEqual(kurz(mit('active')), [['Treiben 1', 'Bernd: K1 gesperrt']])
+  const weg = { ...mit('pending'), teilnehmer: basis().teilnehmer.map((t) => (t.id === 'pB' ? { ...t, status: 'left' } : t)) }
+  assert.deepEqual(kurz(weg), [])
+
+  // Beendete Treiben zählen nicht mehr.
+  const beendet = { ...basis(), sitze: [], treiben: basis().treiben.map((t) => ({ ...t, status: 'completed' })) }
+  assert.deepEqual(kurz({ ...beendet, objekte: [] }), [])
+  assert.equal(sperreUngewiss(baueMatrix({ ...beendet, pruefung: null })), false)
 }

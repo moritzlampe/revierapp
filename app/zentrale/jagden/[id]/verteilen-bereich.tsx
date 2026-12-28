@@ -36,6 +36,8 @@ import {
   naechsterStand,
   personGrund,
   standGrund,
+  standprobleme,
+  sperreUngewiss,
   umsetzFehler,
   UmsetzenUnbestaetigt,
   ZUG_TYP,
@@ -199,6 +201,8 @@ export default function VerteilenBereich(props: VerteilenProps) {
     [props.teilnehmer, props.namen, props.sitze, props.treiben, props.objekte, props.pruefung],
   )
   const matrix = useMemo(() => baueMatrix(daten), [daten])
+  const probleme = standprobleme(matrix)
+  const betroffen = new Set(probleme.flatMap((p) => p.personen.map((x) => x.teilnahmeId))).size
   const busy = laeuftZelle !== null || pending
 
   /**
@@ -694,6 +698,31 @@ export default function VerteilenBereich(props: VerteilenProps) {
         </p>
       )}
 
+      {/* Der Knoten steht immer da, sonst sagt ein Screenreader das Erscheinen nicht an. */}
+      <div role="status">
+        {probleme.length > 0 && (
+          <div className="zentrale-fehler">
+            <p>
+              {betroffen === 1 ? '1 Person ist' : `${betroffen} Personen sind`} auf einem gelöschten oder gesperrten Stand
+              eingeteilt. Die App weist nicht ausdrücklich darauf hin. Bitte umsetzen oder den Stand unter „Revier“
+              wiederherstellen oder neu prüfen.
+            </p>
+            <ul className="jagd-verteilen-probleme" role="list">
+              {probleme.map((p) => (
+                <li key={p.schluessel}>
+                  <strong>{p.spalte}:</strong> {p.personen.map((x) => `${x.name} (${x.grund})`).join(', ')}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {sperreUngewiss(matrix) && (
+          <p className="zentrale-fehler">
+            Ob eingeteilte Stände gesperrt sind, ist gerade nicht feststellbar. Bitte die Seite neu laden.
+          </p>
+        )}
+      </div>
+
       {herkunft === 'matrix' && meldungen}
 
       {matrix.zeilen.length === 0 ? (
@@ -1076,7 +1105,11 @@ function Inhalt({ zelle }: { zelle: Zelle }) {
   if (direkt) {
     return (
       <>
-        <span>{direkt.verfuegbar && direkt.stand ? direkt.stand.name : 'Stand nicht verfügbar'}</span>
+        {direkt.verfuegbar && direkt.stand ? (
+          <span>{direkt.stand.name}</span>
+        ) : (
+          <span className="jagd-verteilen-rot">Stand nicht verfügbar</span>
+        )}
         {direkt.sperre === 'gesperrt' && <span className="jagd-verteilen-rot"> gesperrt</span>}
       </>
     )
@@ -1085,7 +1118,7 @@ function Inhalt({ zelle }: { zelle: Zelle }) {
     return (
       <>
         <span className="jagd-verteilen-geerbt">
-          ↳ {geerbt.verfuegbar ? geerbt.stand.name : 'Stand nicht verfügbar'} (jagdweit)
+          ↳ {geerbt.verfuegbar ? geerbt.stand.name : <span className="jagd-verteilen-rot">Stand nicht verfügbar</span>} (jagdweit)
         </span>
         {geerbt.belegtVon && <span className="jagd-verteilen-rot"> auch {geerbt.belegtVon}</span>}
         {geerbt.sperre === 'gesperrt' && <span className="jagd-verteilen-rot"> gesperrt</span>}

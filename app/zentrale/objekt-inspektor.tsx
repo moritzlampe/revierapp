@@ -41,6 +41,7 @@ import {
   unveraendert,
   type ObjektEntwurf,
   type Setzen,
+  istStand,
 } from './objekte'
 
 /**
@@ -2560,16 +2561,17 @@ function Details({
           unvollständig gewesen. Zählen ginge zudem nur mit einer Abfrage je
           Tabelle, und deren Ergebnis kann RLS auf 0 filtern: eine Warnung, die
           „hängt an nichts" sagt, weil sie nichts sehen darf, ist schlechter als
-          gar keine. Der Satz nennt deshalb die zwei Wirkungen, nicht die
-          Tabellen — CASCADE nimmt mit, SET NULL lässt stehen und kappt den
-          Bezug. (Codex-Vorschlag, 29.07.2026, gegen meinen ersten Entwurf.)
+          gar keine. **Seit dem Papierkorb (072–074, 137) wird nichts mitgelöscht:** es
+          wird nur `deleted_at` gesetzt, Einteilungen bleiben stehen, und die App
+          nennt dem Eingeteilten nur noch „Stand" (Söder-Proben 23.12.2026).
           Kein role="alert": die Zeile erscheint auf Knopfdruck und wird über
           `aria-describedby` mit dem Knopf vorgelesen, der sie meint. */}
       {loeschFrage && (
         <p id="objekt-loesch-folgen" className="zentrale-inspektor-warnung">
-          Löschen nimmt Fotos, Prüfungen und Standzuweisungen mit. Erlegungen und
-          Nachsuchen bleiben erhalten, verlieren aber den Bezug zu diesem Objekt.
-          Das lässt sich nicht rückgängig machen.
+          Kommt in den Papierkorb und lässt sich dort wiederherstellen, samt Fotos
+          und Prüfungen.
+          {istStand(objekt.typ) &&
+            ' Einteilungen bleiben stehen, die App nennt den Stand dann nur noch „Stand“ ohne Namen. Eingeteilte vorher in der Jagd umsetzen.'}
         </p>
       )}
 

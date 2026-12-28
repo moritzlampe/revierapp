@@ -809,6 +809,10 @@
   color: var(--z-text-secondary);
 }
 
+.jagd-verteilen-probleme {
+  margin: 4px 0 0;
+}
+
 .jagd-verteilen-rot {
   color: var(--z-gesperrt);
   font-weight: 600;

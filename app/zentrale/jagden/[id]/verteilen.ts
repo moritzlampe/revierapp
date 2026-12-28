@@ -580,6 +580,54 @@ export function baueMatrix(daten: VerteilenDaten): Matrix {
   }
 }
 
+/** Wer in einer Spalte selbst auf einem Stand steht, den man nicht nutzen kann. */
+export interface Standproblem {
+  schluessel: string
+  /** „Jagdweit" oder der Name des Treibens. */
+  spalte: string
+  personen: { teilnahmeId: string; name: string; grund: string }[]
+}
+
+/**
+ * Prüfen vor der Jagd (S-1): Eingeteilte auf gelöschten oder gesperrten
+ * Ständen. Der Schütze erfährt es in der App nicht — ein gelöschter Stand heisst
+ * dort nur „Stand", eine Sperre steht nicht im Banner.
+ *
+ * Nur EIGENE Zuweisungen: einen geerbten jagdweiten Stand meldet die Spalte
+ * „Jagdweit", sonst stünde dieselbe Person je Treiben noch einmal da. Beendete
+ * Treiben zählen nicht mehr.
+ */
+export function standprobleme(m: Matrix): Standproblem[] {
+  return m.spalten
+    .filter((s) => s.treiben?.status !== 'completed')
+    .map((s) => ({
+      schluessel: s.schluessel,
+      spalte: s.titel,
+      personen: m.zeilen.flatMap((z) => {
+        const direkt = z.zellen[s.schluessel].direkt
+        if (!direkt) return []
+        const person = { teilnahmeId: z.teilnahmeId, name: z.name }
+        // Gelöscht und nicht lesbar sind über RLS nicht zu unterscheiden (B6). `stand` null: früher
+        // hart gelöscht, der Fremdschlüssel hat `seat_id` geleert (054).
+        if (!direkt.verfuegbar || !direkt.stand) return [{ ...person, grund: 'Stand gelöscht oder nicht mehr verfügbar' }]
+        return direkt.sperre === 'gesperrt' ? [{ ...person, grund: `${direkt.stand.name} gesperrt` }] : []
+      }),
+    }))
+    .filter((p) => p.personen.length > 0)
+}
+
+/** Steht jemand auf einem Stand, dessen Sperre sich nicht lesen liess? Dann ist „keine Warnung" keine Entwarnung (S4). */
+export function sperreUngewiss(m: Matrix): boolean {
+  return m.spalten.some(
+    (s) =>
+      s.treiben?.status !== 'completed' &&
+      m.zeilen.some((z) => {
+        const direkt = z.zellen[s.schluessel].direkt
+        return !!direkt?.verfuegbar && direkt.sperre === 'unbekannt'
+      }),
+  )
+}
+
 /** Ein wählbarer Stand in der Liste einer Zelle. */
 export interface Angebot {
   standId: string
